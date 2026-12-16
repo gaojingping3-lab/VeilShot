@@ -1,8 +1,8 @@
 Package: com.veilshot.privacy
 Name: VeilShot
-Version: 2.0.0
+Version: 3.0.0
 Architecture: iphoneos-arm64e
-Description: Crash-safe anti-reverse-engineering live privacy mode before screenshots & screen recordings (RootHide), with native iOS Settings panel and clear floating controls.
+Description: Zero-app-injection SpringBoard privacy overlay with offline Apple Vision OCR auto-redaction, freehand drag-to-mask, and clean screenshot export (RootHide).
 Maintainer: VeilShot
 Author: VeilShot
 Section: Tweaks
