@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>总开关与呼出方式</string>
+			<string>总开关与悬浮入口</string>
 			<key>footerText</key>
-			<string>仅在 RootHide 的 App List 中勾选的 App 内生效。零高频系统 Hook，关闭后无残留。</string>
+			<string>v3.0 仅在系统桌面 (SpringBoard) 运行，完全不注入任何第三方 App（RootHide App List 无需勾选任何软件，屏蔽越狱的 App 也可正常使用）。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -34,7 +34,7 @@
 			<key>key</key>
 			<string>showFloatingBall</string>
 			<key>label</key>
-			<string>显示可拖动边缘悬浮球</string>
+			<string>显示圆形悬浮球（关则改侧边条）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -44,17 +44,17 @@
 			<key>defaults</key>
 			<string>com.veilshot.privacy.prefs</string>
 			<key>key</key>
-			<string>tripleTapEnabled</string>
+			<string>showMaskLabels</string>
 			<key>label</key>
-			<string>三指双击呼出控制面板</string>
+			<string>遮挡块显示防反推占位字</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>自动脱敏项目（防反推占位）</string>
+			<string>离线 OCR 自动脱敏项目（全 App 通用）</string>
 			<key>footerText</key>
-			<string>使用等长中文占位与 100% 不透明纯色遮罩，不保留原像素信息。</string>
+			<string>调用本机苹果 Vision 神经引擎离线识别当前画面，微信、银行、网页与屏蔽越狱软件均有效，100% 不透明实色遮挡不可反推。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -66,7 +66,7 @@
 			<key>key</key>
 			<string>maskPhone</string>
 			<key>label</key>
-			<string>隐藏手机号</string>
+			<string>隐藏手机号与电话</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -102,7 +102,7 @@
 			<key>key</key>
 			<string>maskEmailIP</string>
 			<key>label</key>
-			<string>隐藏邮箱与 IP 地址</string>
+			<string>隐藏邮箱 / IP / 微信号</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -126,7 +126,7 @@
 			<key>key</key>
 			<string>maskAvatars</string>
 			<key>label</key>
-			<string>纯色遮挡常见头像</string>
+			<string>识别并遮挡人脸头像</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -134,13 +134,11 @@
 			<key>label</key>
 			<string>自定义隐藏词</string>
 			<key>footerText</key>
-			<string>输入想全局隐藏的真名、微信号或词条，多个词请用英文或中文逗号分隔。</string>
+			<string>输入想全局隐藏的真名、微信号或任意文字，多个词用逗号分隔。输入完毕返回即自动生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSEditTextCell</string>
-			<key>default</key>
-			<string></string>
 			<key>defaults</key>
 			<string>com.veilshot.privacy.prefs</string>
 			<key>key</key>
@@ -148,7 +146,7 @@
 			<key>label</key>
 			<string>关键词</string>
 			<key>placeholder</key>
-			<string>例：张三,wxid_xxx</string>
+			<string>如：张三, wxid_123, 银行名</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -156,13 +154,13 @@
 			<key>label</key>
 			<string>其他</string>
 			<key>footerText</key>
-			<string>VeilShot v2.0.0 (RootHide) · 修改设置后无需注销，切回 App 自动生效。</string>
+			<string>VeilShot v3.0.0 (RootHide · 零 App 注入版) · 修改设置实时生效，无需注销。</string>
 		</dict>
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>resetDefaults</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>恢复全部默认设置</string>
 		</dict>
