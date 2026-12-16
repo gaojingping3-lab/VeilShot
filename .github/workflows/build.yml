@@ -49,8 +49,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.0.0 >/dev/null 2>&1; then
-            gh release upload v2.0.0 packages/*.deb --clobber
+          if gh release view v3.0.0 >/dev/null 2>&1; then
+            gh release upload v3.0.0 packages/*.deb --clobber
           else
-            gh release create v2.0.0 packages/*.deb --title "VeilShot v2.0.0 (RootHide)" --notes "v2.0.0: Zero-hook crash-safe engine, WeChat respring fix, clear floating ball & control panel, native iOS Settings (PreferenceLoader)"
+            gh release create v3.0.0 packages/*.deb --title "VeilShot v3.0.0 (RootHide)" --notes "v3.0.0: Zero-app-injection SpringBoard overlay, offline Vision OCR auto-redaction, freehand drag-to-mask, and clean screenshot export"
           fi
