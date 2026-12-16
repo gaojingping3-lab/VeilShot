@@ -9,7 +9,7 @@ TWEAK_NAME = VeilShot
 
 VeilShot_FILES = Tweak.x
 VeilShot_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function
-VeilShot_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore Vision
+VeilShot_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
