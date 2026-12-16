@@ -3,53 +3,91 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
-static const NSInteger kVSAvatarShieldTag  = 0x56530101;
-static const NSInteger kVSAutoShieldTag    = 0x56530102;
-static const NSInteger kVSManualShieldTag  = 0x56530103;
+static CFStringRef const kVSPrefsDomain = CFSTR("com.veilshot.privacy.prefs");
+static CFStringRef const kVSPrefsNotify = CFSTR("com.veilshot.privacy.prefs/ReloadPrefs");
 
-static const void *kVSOriginalTextKey      = &kVSOriginalTextKey;
-static const void *kVSOriginalAttrTextKey  = &kVSOriginalAttrTextKey;
+static const NSInteger kVSAvatarShieldTag  = 0x56532001;
+static const NSInteger kVSAutoShieldTag    = 0x56532002;
+static const NSInteger kVSManualShieldTag  = 0x56532003;
+static const NSInteger kVSFloatingBallTag  = 0x56532010;
+static const NSInteger kVSPanelBackdropTag = 0x56532011;
+static const NSInteger kVSPickerOverlayTag = 0x56532012;
+
+static const void *kVSOrigTextKey          = &kVSOrigTextKey;
+static const void *kVSOrigAttrTextKey      = &kVSOrigAttrTextKey;
 static const void *kVSUsedAttrKey          = &kVSUsedAttrKey;
-static const void *kVSGesturesInstalledKey = &kVSGesturesInstalledKey;
+static const void *kVSTapInstalledKey      = &kVSTapInstalledKey;
 
-static NSString *const kVSCustomKeywordsDefaultsKey = @"VeilShotCustomKeywordsV1";
-static NSString *const kVSMaskAvatarsDefaultsKey    = @"VeilShotMaskAvatarsV1";
+static NSString *const kVSLocalTempKeywordsKey = @"VeilShotTempKeywordsV2";
 
-static BOOL sVSApplyingMutation = NO;
+static BOOL VSShouldRunInCurrentProcess(void) {
+    static BOOL checked = NO;
+    static BOOL allowed = NO;
+    if (!checked) {
+        checked = YES;
+        NSBundle *mainBundle = NSBundle.mainBundle;
+        NSString *bundlePath = mainBundle.bundlePath ?: @"";
+        NSString *bundleID = mainBundle.bundleIdentifier ?: @"";
 
-#pragma mark - Regex Engine
+        BOOL isApp = [bundlePath hasSuffix:@".app"];
+        BOOL isCoreService = [bundlePath containsString:@"/System/Library/CoreServices/"];
+        BOOL isPlugin = [bundlePath containsString:@"/PlugIns/"] || [bundlePath hasSuffix:@".appex"];
+        BOOL isExcludedID = ([bundleID length] == 0 ||
+                             [bundleID isEqualToString:@"com.apple.springboard"] ||
+                             [bundleID isEqualToString:@"com.apple.Preferences"] ||
+                             [bundleID hasPrefix:@"com.apple.WebKit"]);
 
-@interface VSRedactionRule : NSObject
+        allowed = (isApp && !isCoreService && !isPlugin && !isExcludedID);
+    }
+    return allowed;
+}
+
+static BOOL VSReadPrefBool(NSString *key, BOOL fallback) {
+    id val = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, kVSPrefsDomain);
+    if ([val isKindOfClass:[NSNumber class]]) {
+        return [(NSNumber *)val boolValue];
+    }
+    return fallback;
+}
+
+static NSString *VSReadPrefString(NSString *key) {
+    id val = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, kVSPrefsDomain);
+    if ([val isKindOfClass:[NSString class]]) {
+        return (NSString *)val;
+    }
+    return @"";
+}
+
+@interface VSRegRule : NSObject
 @property (nonatomic, strong) NSRegularExpression *regex;
 @property (nonatomic, copy) NSString *replacement;
+@property (nonatomic, copy) NSString *prefKey;
 @end
 
-@implementation VSRedactionRule
+@implementation VSRegRule
 @end
 
-static NSArray<VSRedactionRule *> *VSBuiltInRules(void) {
-    static NSArray<VSRedactionRule *> *rules = nil;
+static NSArray<VSRegRule *> *VSBuiltInRules(void) {
+    static NSArray<VSRegRule *> *rules = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSArray<NSArray<NSString *> *> *specs = @[
-            @[@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", @"「邮箱已隐藏」"],
-            @[@"(?<![0-9])(?:\\d{17}[0-9Xx]|\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}(?:[\\s-]\\d{1,4})?|\\d{12,24})(?![0-9])", @"「单号已隐藏」"],
-            @[@"(?:\\+?86[\\s-]?)?(?<![0-9])1[3-9]\\d[\\s-]?\\d{4}[\\s-]?\\d{4}(?![0-9])", @"「手机号已隐藏」"],
-            @[@"(?:[¥￥$€£]\\s*\\d[\\d,]*(?:\\.\\d{1,2})?|(?<![0-9])\\d[\\d,]*(?:\\.\\d{1,2})?\\s*(?:元|RMB|CNY|USD|JPY))", @"「金额已隐藏」"],
-            @[@"(?:[\\u4e00-\\u9fa5]{2,6}(?:省|市|区|县|镇|街道)){1,3}[\\u4e00-\\u9fa5A-Za-z0-9\\-#]{2,24}(?:路|街|道|巷|弄|号|栋|幢|单元|室|层|楼|座)", @"「地址已隐藏」"],
-            @[@"(?<![0-9])(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)(?![0-9])", @"「IP已隐藏」"]
+            @[@"maskEmailIP", @"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", @"「邮箱已隐藏」"],
+            @[@"maskIdOrder", @"(?<![0-9])(?:\\d{17}[0-9Xx]|\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}(?:[\\s-]\\d{1,4})?|\\d{12,24})(?![0-9])", @"「单号已隐藏」"],
+            @[@"maskPhone",   @"(?:\\+?86[\\s-]?)?(?<![0-9])1[3-9]\\d[\\s-]?\\d{4}[\\s-]?\\d{4}(?![0-9])", @"「手机号已隐藏」"],
+            @[@"maskAmount",  @"(?:[¥￥$€£]\\s*\\d[\\d,]*(?:\\.\\d{1,2})?|(?<![0-9])\\d[\\d,]*(?:\\.\\d{1,2})?\\s*(?:元|RMB|CNY|USD|JPY))", @"「金额已隐藏」"],
+            @[@"maskAddress", @"(?:[\\u4e00-\\u9fa5]{2,6}(?:省|市|区|县|镇|街道)){1,3}[\\u4e00-\\u9fa5A-Za-z0-9\\-#]{2,24}(?:路|街|道|巷|弄|号|栋|幢|单元|室|层|楼|座)", @"「地址已隐藏」"],
+            @[@"maskEmailIP", @"(?<![0-9])(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)(?![0-9])", @"「IP已隐藏」"]
         ];
-
-        NSMutableArray<VSRedactionRule *> *compiled = [NSMutableArray array];
-        for (NSArray<NSString *> *pair in specs) {
+        NSMutableArray<VSRegRule *> *compiled = [NSMutableArray array];
+        for (NSArray<NSString *> *item in specs) {
             NSError *err = nil;
-            NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:pair[0]
-                                                                                options:0
-                                                                                  error:&err];
+            NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:item[1] options:0 error:&err];
             if (rx && !err) {
-                VSRedactionRule *r = [VSRedactionRule new];
+                VSRegRule *r = [VSRegRule new];
+                r.prefKey = item[0];
                 r.regex = rx;
-                r.replacement = pair[1];
+                r.replacement = item[2];
                 [compiled addObject:r];
             }
         }
@@ -58,422 +96,688 @@ static NSArray<VSRedactionRule *> *VSBuiltInRules(void) {
     return rules;
 }
 
-#pragma mark - Overlay Window & HUD Declaration
-
-@interface VSOverlayWindow : UIWindow
-@property (nonatomic, weak) UIView *interactivePillView;
-@property (nonatomic, weak) UIView *manualPickerView;
-@end
-
-@interface VSPrivacyManager : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, assign, readonly) BOOL enabled;
-@property (nonatomic, assign) BOOL maskAvatars;
-@property (nonatomic, assign) BOOL manualPickMode;
-@property (nonatomic, strong) NSMutableArray<NSString *> *customKeywords;
-@property (nonatomic, strong) NSHashTable<UIView *> *trackedTextViews;
-@property (nonatomic, strong) NSHashTable<UIView *> *activeShieldViews;
-@property (nonatomic, strong) VSOverlayWindow *overlayWindow;
-@property (nonatomic, strong) UIView *hudPill;
-@property (nonatomic, strong) UIButton *avatarBtn;
-@property (nonatomic, strong) UIButton *pickBtn;
-@property (nonatomic, strong) UIView *manualPickerOverlay;
-
-+ (instancetype)shared;
-- (void)togglePrivacyMode;
-- (void)setPrivacyEnabled:(BOOL)enabled;
-- (void)redactLabelIfNeeded:(UILabel *)label;
-- (void)redactTextViewIfNeeded:(UITextView *)textView;
-- (void)redactTextFieldIfNeeded:(UITextField *)textField;
-- (void)redactAvatarIfNeeded:(UIImageView *)imageView;
-- (void)installGesturesOnWindow:(UIWindow *)window;
-- (NSString *)redactedStringFromString:(NSString *)input didChange:(BOOL *)didChange;
-- (NSAttributedString *)redactedAttributedStringFrom:(NSAttributedString *)input didChange:(BOOL *)didChange;
-@end
-
-#pragma mark - VSOverlayWindow Implementation
-
-@implementation VSOverlayWindow
-
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (self.manualPickerView && !self.manualPickerView.hidden) {
-        if (self.interactivePillView && !self.interactivePillView.hidden) {
-            CGPoint pillPt = [self convertPoint:point toView:self.interactivePillView];
-            if ([self.interactivePillView pointInside:pillPt withEvent:event]) {
-                return [self.interactivePillView hitTest:pillPt withEvent:event];
-            }
-        }
-        return self.manualPickerView;
-    }
-
-    if (self.interactivePillView && !self.interactivePillView.hidden) {
-        CGPoint pillPt = [self convertPoint:point toView:self.interactivePillView];
-        if ([self.interactivePillView pointInside:pillPt withEvent:event]) {
-            return [self.interactivePillView hitTest:pillPt withEvent:event];
-        }
-    }
-    return nil;
-}
-
-@end
-
-#pragma mark - Helper Functions
-
-static BOOL VSShouldSkipProcess(void) {
-    static BOOL checked = NO;
-    static BOOL skip = NO;
-    if (!checked) {
-        checked = YES;
-        NSString *bundlePath = NSBundle.mainBundle.bundlePath ?: @"";
-        NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"";
-        if ([bundlePath hasSuffix:@".appex"] ||
-            [bundlePath containsString:@"/PlugIns/"] ||
-            [bundleID isEqualToString:@"com.apple.springboard"] ||
-            [bundleID length] == 0) {
-            skip = YES;
-        }
-    }
-    return skip;
-}
-
-static BOOL VSIsDarkAppearance(UIView *view) {
+static BOOL VSIsDarkMode(UIView *view) {
     if (@available(iOS 13.0, *)) {
         return view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     }
     return NO;
 }
 
-static UIColor *VSSolidShieldColor(UIView *hostView) {
-    if (VSIsDarkAppearance(hostView)) {
-        return [UIColor colorWithRed:0.16 green:0.18 blue:0.22 alpha:1.0];
-    }
-    return [UIColor colorWithRed:0.88 green:0.92 blue:0.96 alpha:1.0];
+static UIColor *VSShieldBgColor(UIView *host) {
+    return VSIsDarkMode(host)
+        ? [UIColor colorWithRed:0.16 green:0.18 blue:0.22 alpha:1.0]
+        : [UIColor colorWithRed:0.88 green:0.92 blue:0.96 alpha:1.0];
 }
 
-static UIColor *VSSolidShieldTextColor(UIView *hostView) {
-    if (VSIsDarkAppearance(hostView)) {
-        return [UIColor colorWithRed:0.65 green:0.78 blue:0.92 alpha:1.0];
-    }
-    return [UIColor colorWithRed:0.20 green:0.35 blue:0.52 alpha:1.0];
+static UIColor *VSShieldFgColor(UIView *host) {
+    return VSIsDarkMode(host)
+        ? [UIColor colorWithRed:0.65 green:0.80 blue:0.96 alpha:1.0]
+        : [UIColor colorWithRed:0.18 green:0.35 blue:0.55 alpha:1.0];
 }
 
-static BOOL VSViewBelongsToHUD(UIView *view) {
-    if (!view) return NO;
-    if ([view.window isKindOfClass:[VSOverlayWindow class]]) return YES;
+static BOOL VSIsOurUIView(UIView *v) {
+    UIView *cur = v;
+    while (cur) {
+        if (cur.tag == kVSFloatingBallTag ||
+            cur.tag == kVSPanelBackdropTag ||
+            cur.tag == kVSPickerOverlayTag ||
+            cur.tag == kVSAvatarShieldTag ||
+            cur.tag == kVSAutoShieldTag ||
+            cur.tag == kVSManualShieldTag) {
+            return YES;
+        }
+        cur = cur.superview;
+    }
     return NO;
 }
 
-static UIWindow *VSActiveAppWindow(void) {
+static UIWindow *VSFindMainAppWindow(void) {
     if (@available(iOS 13.0, *)) {
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
             if (scene.activationState != UISceneActivationStateForegroundActive) continue;
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
             UIWindowScene *ws = (UIWindowScene *)scene;
+            UIWindow *fallback = nil;
             for (UIWindow *w in ws.windows) {
-                if (![w isKindOfClass:[VSOverlayWindow class]] && !w.hidden && w.isKeyWindow) {
-                    return w;
+                if (w.hidden || w.alpha < 0.05) continue;
+                NSString *cls = NSStringFromClass([w class]);
+                if ([cls containsString:@"Keyboard"] ||
+                    [cls containsString:@"TextEffects"] ||
+                    [cls containsString:@"Remote"] ||
+                    [cls hasPrefix:@"_"]) {
+                    continue;
                 }
+                if (w.isKeyWindow) return w;
+                if (!fallback) fallback = w;
             }
-            for (UIWindow *w in ws.windows) {
-                if (![w isKindOfClass:[VSOverlayWindow class]] && !w.hidden && w.alpha > 0.01) {
-                    return w;
-                }
-            }
+            if (fallback) return fallback;
         }
     }
     return nil;
 }
 
-static UIWindowScene *VSActiveWindowScene(void) {
-    if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (scene.activationState == UISceneActivationStateForegroundActive &&
-                [scene isKindOfClass:[UIWindowScene class]]) {
-                return (UIWindowScene *)scene;
-            }
-        }
-    }
-    return nil;
+@interface VSManager : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, assign) BOOL tweakEnabled;
+@property (nonatomic, assign) BOOL showFloatingBall;
+@property (nonatomic, assign) BOOL tripleTapEnabled;
+@property (nonatomic, assign) BOOL maskPhone;
+@property (nonatomic, assign) BOOL maskAmount;
+@property (nonatomic, assign) BOOL maskIdOrder;
+@property (nonatomic, assign) BOOL maskEmailIP;
+@property (nonatomic, assign) BOOL maskAddress;
+@property (nonatomic, assign) BOOL maskAvatars;
+@property (nonatomic, copy)   NSString *prefsKeywordsRaw;
+
+@property (nonatomic, assign) BOOL privacyActive;
+@property (nonatomic, assign) BOOL hiddenForScreenshot;
+@property (nonatomic, strong) NSMutableArray<NSString *> *tempKeywords;
+@property (nonatomic, strong) NSHashTable<UIView *> *trackedTextViews;
+@property (nonatomic, strong) NSHashTable<UIView *> *activeShields;
+
+@property (nonatomic, strong) UIButton *floatingBall;
+@property (nonatomic, strong) UIView *panelBackdrop;
+@property (nonatomic, strong) UIView *pickerOverlay;
+@property (nonatomic, assign) CGPoint savedBallCenter;
+@property (nonatomic, assign) BOOL hasSavedBallCenter;
+
++ (instancetype)shared;
+- (void)reloadPreferences;
+- (void)attachToActiveWindowIfNeeded;
+@end
+
+static void VSHandlePrefsNotification(CFNotificationCenterRef center,
+                                      void *observer,
+                                      CFStringRef name,
+                                      const void *object,
+                                      CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[VSManager shared] reloadPreferences];
+    });
 }
 
-static UIView *VSFindSecureContainerInTextField(UITextField *tf) {
-    for (UIView *sub in tf.subviews) {
-        NSString *clsName = NSStringFromClass([sub class]);
-        if ([clsName containsString:@"Canvas"] || [clsName containsString:@"Layout"]) {
-            return sub;
-        }
-    }
-    return tf.subviews.firstObject;
-}
-
-#pragma mark - VSPrivacyManager Implementation
-
-@implementation VSPrivacyManager
+@implementation VSManager
 
 + (instancetype)shared {
-    static VSPrivacyManager *instance = nil;
+    static VSManager *inst = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        instance = [VSPrivacyManager new];
+        inst = [VSManager new];
     });
-    return instance;
+    return inst;
 }
 
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _enabled = NO;
-        _manualPickMode = NO;
-        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-        if ([ud objectForKey:kVSMaskAvatarsDefaultsKey] == nil) {
-            _maskAvatars = YES;
-        } else {
-            _maskAvatars = [ud boolForKey:kVSMaskAvatarsDefaultsKey];
-        }
-        NSArray *savedKws = [ud stringArrayForKey:kVSCustomKeywordsDefaultsKey];
-        _customKeywords = savedKws ? [savedKws mutableCopy] : [NSMutableArray array];
         _trackedTextViews = [NSHashTable weakObjectsHashTable];
-        _activeShieldViews = [NSHashTable weakObjectsHashTable];
+        _activeShields = [NSHashTable weakObjectsHashTable];
+        NSArray *savedTemp = [NSUserDefaults.standardUserDefaults stringArrayForKey:kVSLocalTempKeywordsKey];
+        _tempKeywords = savedTemp ? [savedTemp mutableCopy] : [NSMutableArray array];
+        [self reloadPreferences];
+        [self registerNotifications];
     }
     return self;
 }
 
-- (NSArray<VSRedactionRule *> *)allRules {
-    NSMutableArray<VSRedactionRule *> *all = [VSBuiltInRules() mutableCopy];
-    for (NSString *kw in self.customKeywords) {
-        NSString *trimmed = [kw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (trimmed.length == 0) continue;
-        NSString *escaped = [NSRegularExpression escapedPatternForString:trimmed];
+- (void)registerNotifications {
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(onAppActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(onKeyWindowChanged) name:UIWindowDidBecomeKeyNotification object:nil];
+    [nc addObserver:self selector:@selector(onUserTookScreenshot) name:UIApplicationUserDidTakeScreenshotNotification object:nil];
+
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    (__bridge const void *)self,
+                                    VSHandlePrefsNotification,
+                                    kVSPrefsNotify,
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorCoalesce);
+}
+
+- (void)reloadPreferences {
+    CFPreferencesAppSynchronize(kVSPrefsDomain);
+    self.tweakEnabled     = VSReadPrefBool(@"enabled", YES);
+    self.showFloatingBall = VSReadPrefBool(@"showFloatingBall", YES);
+    self.tripleTapEnabled = VSReadPrefBool(@"tripleTapEnabled", YES);
+    self.maskPhone        = VSReadPrefBool(@"maskPhone", YES);
+    self.maskAmount       = VSReadPrefBool(@"maskAmount", YES);
+    self.maskIdOrder      = VSReadPrefBool(@"maskIdOrder", YES);
+    self.maskEmailIP      = VSReadPrefBool(@"maskEmailIP", YES);
+    self.maskAddress      = VSReadPrefBool(@"maskAddress", YES);
+    self.maskAvatars      = VSReadPrefBool(@"maskAvatars", YES);
+    self.prefsKeywordsRaw = VSReadPrefString(@"customKeywords");
+
+    if (!self.tweakEnabled) {
+        [self dismissPanel];
+        [self exitManualPicker];
+        [self restoreAll];
+        [self.floatingBall removeFromSuperview];
+    } else {
+        [self attachToActiveWindowIfNeeded];
+        [self updateFloatingBallAppearance];
+    }
+}
+
+- (void)onAppActive {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self reloadPreferences];
+    });
+}
+
+- (void)onKeyWindowChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self attachToActiveWindowIfNeeded];
+    });
+}
+
+- (void)onUserTookScreenshot {
+    if (self.hiddenForScreenshot) {
+        self.hiddenForScreenshot = NO;
+        [self triggerHaptic];
+        [self attachToActiveWindowIfNeeded];
+        self.floatingBall.hidden = !self.showFloatingBall;
+    }
+}
+
+- (void)triggerHaptic {
+    @try {
+        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [gen prepare];
+        [gen impactOccurred];
+    } @catch (NSException *e) {}
+}
+
+- (void)attachToActiveWindowIfNeeded {
+    if (!self.tweakEnabled) return;
+    UIWindow *win = VSFindMainAppWindow();
+    if (!win) return;
+
+    if (self.tripleTapEnabled && ![objc_getAssociatedObject(win, kVSTapInstalledKey) boolValue]) {
+        objc_setAssociatedObject(win, kVSTapInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTripleDoubleTap:)];
+        tap.numberOfTouchesRequired = 3;
+        tap.numberOfTapsRequired = 2;
+        tap.cancelsTouchesInView = NO;
+        tap.delaysTouchesBegan = NO;
+        tap.delegate = self;
+        [win addGestureRecognizer:tap];
+    }
+
+    if (!self.showFloatingBall || self.hiddenForScreenshot) {
+        self.floatingBall.hidden = YES;
+        return;
+    }
+
+    if (!self.floatingBall) {
+        UIButton *ball = [UIButton buttonWithType:UIButtonTypeCustom];
+        ball.tag = kVSFloatingBallTag;
+        ball.frame = CGRectMake(win.bounds.size.width - 54.0, win.bounds.size.height * 0.42, 46.0, 46.0);
+        ball.layer.cornerRadius = 23.0;
+        ball.layer.borderWidth = 1.0;
+        ball.layer.shadowColor = [UIColor blackColor].CGColor;
+        ball.layer.shadowOpacity = 0.25;
+        ball.layer.shadowRadius = 6.0;
+        ball.layer.shadowOffset = CGSizeMake(0, 3);
+        ball.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+        [ball addTarget:self action:@selector(onFloatingBallTapped) forControlEvents:UIControlEventTouchUpInside];
+
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleBallPan:)];
+        [ball addGestureRecognizer:pan];
+
+        self.floatingBall = ball;
+    }
+
+    if (self.floatingBall.superview != win) {
+        [win addSubview:self.floatingBall];
+        if (self.hasSavedBallCenter) {
+            self.floatingBall.center = self.savedBallCenter;
+        }
+    }
+    self.floatingBall.hidden = NO;
+    [win bringSubviewToFront:self.floatingBall];
+    [self updateFloatingBallAppearance];
+}
+
+- (void)updateFloatingBallAppearance {
+    if (!self.floatingBall) return;
+    if (self.privacyActive) {
+        [self.floatingBall setTitle:@"🔒" forState:UIControlStateNormal];
+        self.floatingBall.backgroundColor = [UIColor colorWithRed:0.14 green:0.56 blue:0.94 alpha:0.90];
+        self.floatingBall.layer.borderColor = [UIColor colorWithRed:0.65 green:0.88 blue:1.0 alpha:0.85].CGColor;
+        self.floatingBall.alpha = 0.92;
+    } else {
+        [self.floatingBall setTitle:@"🛡️" forState:UIControlStateNormal];
+        self.floatingBall.backgroundColor = [UIColor colorWithRed:0.10 green:0.12 blue:0.16 alpha:0.55];
+        self.floatingBall.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        self.floatingBall.alpha = 0.65;
+    }
+}
+
+- (void)handleBallPan:(UIPanGestureRecognizer *)pan {
+    UIView *ball = pan.view;
+    UIView *parent = ball.superview;
+    if (!parent) return;
+
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        ball.alpha = 0.95;
+    } else if (pan.state == UIGestureRecognizerStateChanged) {
+        CGPoint delta = [pan translationInView:parent];
+        CGPoint c = CGPointMake(ball.center.x + delta.x, ball.center.y + delta.y);
+        c.x = MAX(28.0, MIN(parent.bounds.size.width - 28.0, c.x));
+        c.y = MAX(72.0, MIN(parent.bounds.size.height - 64.0, c.y));
+        ball.center = c;
+        [pan setTranslation:CGPointZero inView:parent];
+    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        CGFloat targetX = (ball.center.x < parent.bounds.size.width * 0.5) ? 28.0 : (parent.bounds.size.width - 28.0);
+        CGPoint snapped = CGPointMake(targetX, ball.center.y);
+        self.savedBallCenter = snapped;
+        self.hasSavedBallCenter = YES;
+        [UIView animateWithDuration:0.22 animations:^{
+            ball.center = snapped;
+        } completion:^(BOOL finished) {
+            [self updateFloatingBallAppearance];
+        }];
+    }
+}
+
+- (void)handleTripleDoubleTap:(UIGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateRecognized && self.tweakEnabled && self.tripleTapEnabled) {
+        [self triggerHaptic];
+        [self showControlPanel];
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g1 shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)g2 {
+    return YES;
+}
+
+- (void)onFloatingBallTapped {
+    [self triggerHaptic];
+    if (self.panelBackdrop) {
+        [self dismissPanel];
+    } else {
+        [self showControlPanel];
+    }
+}
+
+- (UIButton *)makePanelActionButton:(NSString *)title bgColor:(UIColor *)bg action:(SEL)action {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    btn.backgroundColor = bg;
+    btn.layer.cornerRadius = 12.0;
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn.heightAnchor constraintEqualToConstant:44.0].active = YES;
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)showControlPanel {
+    [self dismissPanel];
+    [self exitManualPicker];
+
+    UIWindow *win = VSFindMainAppWindow();
+    if (!win) return;
+
+    UIView *backdrop = [[UIView alloc] initWithFrame:win.bounds];
+    backdrop.tag = kVSPanelBackdropTag;
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    backdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
+
+    UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onBackdropTapped:)];
+    [backdrop addGestureRecognizer:dismissTap];
+
+    CGFloat cardW = MIN(win.bounds.size.width - 36.0, 340.0);
+    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = VSIsDarkMode(win)
+        ? [UIColor colorWithRed:0.11 green:0.13 blue:0.17 alpha:0.97]
+        : [UIColor colorWithRed:0.97 green:0.98 blue:1.00 alpha:0.98];
+    card.layer.cornerRadius = 20.0;
+    card.layer.borderWidth = 0.8;
+    card.layer.borderColor = [UIColor colorWithRed:0.35 green:0.68 blue:0.96 alpha:0.35].CGColor;
+    card.layer.shadowColor = [UIColor blackColor].CGColor;
+    card.layer.shadowOpacity = 0.25;
+    card.layer.shadowRadius = 16.0;
+    card.layer.shadowOffset = CGSizeMake(0, 6);
+    [backdrop addSubview:card];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:backdrop.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:backdrop.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:cardW]
+    ]];
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 10.0;
+    [card addSubview:stack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:18.0],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16.0]
+    ]];
+
+    UILabel *title = [UILabel new];
+    title.text = self.privacyActive ? @"🔒 VeilShot · 隐私模式已开启" : @"🛡️ VeilShot · 截屏前防反推保护";
+    title.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightBold];
+    title.textColor = VSIsDarkMode(win) ? [UIColor whiteColor] : [UIColor colorWithRed:0.10 green:0.14 blue:0.20 alpha:1.0];
+    title.textAlignment = NSTextAlignmentCenter;
+
+    UILabel *subtitle = [UILabel new];
+    subtitle.text = self.privacyActive
+        ? @"当前屏幕已替换敏感词与头像，可隐藏浮球后直接截屏"
+        : @"点击下方按钮对当前页面执行不可逆占位脱敏，可在系统设置里自定义规则";
+    subtitle.font = [UIFont systemFontOfSize:12.0];
+    subtitle.textColor = [UIColor secondaryLabelColor];
+    subtitle.textAlignment = NSTextAlignmentCenter;
+    subtitle.numberOfLines = 0;
+
+    [stack addArrangedSubview:title];
+    [stack addArrangedSubview:subtitle];
+
+    if (!self.privacyActive) {
+        UIButton *startBtn = [self makePanelActionButton:@"🛡️ 一键脱敏当前页面"
+                                                 bgColor:[UIColor colorWithRed:0.16 green:0.55 blue:0.94 alpha:1.0]
+                                                  action:@selector(onPanelStartPrivacy)];
+        [stack addArrangedSubview:startBtn];
+    } else {
+        UIButton *restoreBtn = [self makePanelActionButton:@"🔄 恢复原始页面"
+                                                   bgColor:[UIColor colorWithRed:0.86 green:0.26 blue:0.28 alpha:1.0]
+                                                    action:@selector(onPanelRestore)];
+        [stack addArrangedSubview:restoreBtn];
+
+        UIButton *rescanBtn = [self makePanelActionButton:@"🔍 重新扫描新滚出的内容"
+                                                  bgColor:[UIColor colorWithRed:0.16 green:0.55 blue:0.94 alpha:1.0]
+                                                   action:@selector(onPanelRescan)];
+        [stack addArrangedSubview:rescanBtn];
+    }
+
+    UIStackView *row1 = [[UIStackView alloc] init];
+    row1.axis = UILayoutConstraintAxisHorizontal;
+    row1.distribution = UIStackViewDistributionFillEqually;
+    row1.spacing = 8.0;
+
+    UIColor *slateBg = VSIsDarkMode(win)
+        ? [UIColor colorWithRed:0.22 green:0.25 blue:0.30 alpha:1.0]
+        : [UIColor colorWithRed:0.30 green:0.38 blue:0.48 alpha:1.0];
+
+    UIButton *pickBtn = [self makePanelActionButton:@"👆 点哪挡哪" bgColor:slateBg action:@selector(onPanelEnterPicker)];
+    UIButton *shotBtn = [self makePanelActionButton:@"📸 隐身5秒截屏" bgColor:slateBg action:@selector(onPanelHideForShot)];
+    [row1 addArrangedSubview:pickBtn];
+    [row1 addArrangedSubview:shotBtn];
+    [stack addArrangedSubview:row1];
+
+    UIStackView *row2 = [[UIStackView alloc] init];
+    row2.axis = UILayoutConstraintAxisHorizontal;
+    row2.distribution = UIStackViewDistributionFillEqually;
+    row2.spacing = 8.0;
+
+    UIButton *kwBtn = [self makePanelActionButton:@"➕ 临时隐藏词" bgColor:slateBg action:@selector(onPanelKeywords)];
+    UIButton *closeBtn = [self makePanelActionButton:@"收起面板"
+                                             bgColor:[UIColor colorWithWhite:0.5 alpha:0.35]
+                                              action:@selector(dismissPanel)];
+    [row2 addArrangedSubview:kwBtn];
+    [row2 addArrangedSubview:closeBtn];
+    [stack addArrangedSubview:row2];
+
+    [win addSubview:backdrop];
+    self.panelBackdrop = backdrop;
+}
+
+- (void)onBackdropTapped:(UITapGestureRecognizer *)gr {
+    UIView *card = self.panelBackdrop.subviews.firstObject;
+    CGPoint pt = [gr locationInView:card];
+    if (![card pointInside:pt withEvent:nil]) {
+        [self dismissPanel];
+    }
+}
+
+- (void)dismissPanel {
+    [self.panelBackdrop removeFromSuperview];
+    self.panelBackdrop = nil;
+}
+
+- (void)onPanelStartPrivacy {
+    [self triggerHaptic];
+    [self dismissPanel];
+    self.privacyActive = YES;
+    [self applyRedactionsToCurrentWindow];
+    [self updateFloatingBallAppearance];
+}
+
+- (void)onPanelRescan {
+    [self triggerHaptic];
+    [self dismissPanel];
+    [self applyRedactionsToCurrentWindow];
+}
+
+- (void)onPanelRestore {
+    [self triggerHaptic];
+    [self dismissPanel];
+    [self exitManualPicker];
+    [self restoreAll];
+    [self updateFloatingBallAppearance];
+}
+
+- (void)onPanelHideForShot {
+    [self triggerHaptic];
+    [self dismissPanel];
+    [self exitManualPicker];
+    self.hiddenForScreenshot = YES;
+    self.floatingBall.hidden = YES;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.hiddenForScreenshot) {
+            self.hiddenForScreenshot = NO;
+            [self attachToActiveWindowIfNeeded];
+        }
+    });
+}
+
+- (void)onPanelEnterPicker {
+    [self triggerHaptic];
+    [self dismissPanel];
+    self.privacyActive = YES;
+    [self updateFloatingBallAppearance];
+    [self enterManualPicker];
+}
+
+- (void)onPanelKeywords {
+    [self dismissPanel];
+    UIWindow *win = VSFindMainAppWindow();
+    UIViewController *presenter = win.rootViewController;
+    while (presenter.presentedViewController) {
+        presenter = presenter.presentedViewController;
+    }
+    if (!presenter) return;
+
+    NSString *cur = self.tempKeywords.count > 0 ? [self.tempKeywords componentsJoinedByString:@"、"] : @"暂无";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"临时隐藏关键词"
+                                                                   message:[NSString stringWithFormat:@"本 App 临时词：%@\n（如需全手机通用词，可在系统设置 → VeilShot 中填写）", cur]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"多个词用逗号分隔，如：张三,wxid_xxx";
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"添加并立即遮挡" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *raw = alert.textFields.firstObject.text ?: @"";
+        NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@",，、\n"];
+        for (NSString *part in [raw componentsSeparatedByCharactersInSet:seps]) {
+            NSString *t = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length > 0 && ![self.tempKeywords containsObject:t]) {
+                [self.tempKeywords addObject:t];
+            }
+        }
+        [NSUserDefaults.standardUserDefaults setObject:self.tempKeywords forKey:kVSLocalTempKeywordsKey];
+        self.privacyActive = YES;
+        [self applyRedactionsToCurrentWindow];
+        [self updateFloatingBallAppearance];
+    }]];
+    if (self.tempKeywords.count > 0) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"清空临时词" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            [self.tempKeywords removeAllObjects];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:kVSLocalTempKeywordsKey];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)enterManualPicker {
+    [self exitManualPicker];
+    UIWindow *win = VSFindMainAppWindow();
+    if (!win) return;
+
+    UIView *overlay = [[UIView alloc] initWithFrame:win.bounds];
+    overlay.tag = kVSPickerOverlayTag;
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    overlay.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.95 alpha:0.08];
+    overlay.layer.borderWidth = 2.0;
+    overlay.layer.borderColor = [UIColor colorWithRed:0.20 green:0.65 blue:1.0 alpha:0.8].CGColor;
+
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handlePickerTap:)];
+    [overlay addGestureRecognizer:tap];
+
+    CGFloat topY = MAX(win.safeAreaInsets.top + 8.0, 56.0);
+    UIView *banner = [[UIView alloc] initWithFrame:CGRectMake(16.0, topY, win.bounds.size.width - 32.0, 40.0)];
+    banner.backgroundColor = [UIColor colorWithRed:0.10 green:0.14 blue:0.20 alpha:0.94];
+    banner.layer.cornerRadius = 20.0;
+
+    UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(14.0, 0, banner.bounds.size.width - 84.0, 40.0)];
+    tip.text = @"👆 点选任意区域遮挡 · 点色块揭除";
+    tip.textColor = [UIColor whiteColor];
+    tip.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+
+    UIButton *doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    doneBtn.frame = CGRectMake(banner.bounds.size.width - 66.0, 6.0, 56.0, 28.0);
+    [doneBtn setTitle:@"完成" forState:UIControlStateNormal];
+    [doneBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    doneBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    doneBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.58 blue:0.96 alpha:1.0];
+    doneBtn.layer.cornerRadius = 14.0;
+    [doneBtn addTarget:self action:@selector(exitManualPicker) forControlEvents:UIControlEventTouchUpInside];
+
+    [banner addSubview:tip];
+    [banner addSubview:doneBtn];
+    [overlay addSubview:banner];
+
+    [win addSubview:overlay];
+    self.pickerOverlay = overlay;
+    self.floatingBall.hidden = YES;
+}
+
+- (void)exitManualPicker {
+    [self.pickerOverlay removeFromSuperview];
+    self.pickerOverlay = nil;
+    if (self.showFloatingBall && !self.hiddenForScreenshot) {
+        self.floatingBall.hidden = NO;
+    }
+}
+
+- (void)handlePickerTap:(UITapGestureRecognizer *)gr {
+    UIWindow *win = VSFindMainAppWindow();
+    if (!win) return;
+
+    CGPoint pt = [gr locationInView:win];
+    self.pickerOverlay.hidden = YES;
+    UIView *hit = [win hitTest:pt withEvent:nil];
+    self.pickerOverlay.hidden = NO;
+
+    if (!hit || hit == win || VSIsOurUIView(hit)) {
+        if (hit && hit.tag == kVSManualShieldTag) {
+            UIView *shield = [hit isKindOfClass:[UILabel class]] ? hit.superview : hit;
+            [shield removeFromSuperview];
+            [self.activeShields removeObject:shield];
+            [self triggerHaptic];
+        }
+        return;
+    }
+
+    if (hit.bounds.size.width > win.bounds.size.width * 0.88 &&
+        hit.bounds.size.height > win.bounds.size.height * 0.70) {
+        return;
+    }
+
+    [self addOpaqueShieldToView:hit tag:kVSManualShieldTag title:@"已遮挡"];
+    [self triggerHaptic];
+}
+
+- (NSArray<VSRegRule *> *)activeRules {
+    NSMutableArray<VSRegRule *> *out = [NSMutableArray array];
+    for (VSRegRule *r in VSBuiltInRules()) {
+        BOOL on = YES;
+        if ([r.prefKey isEqualToString:@"maskPhone"])   on = self.maskPhone;
+        else if ([r.prefKey isEqualToString:@"maskAmount"])  on = self.maskAmount;
+        else if ([r.prefKey isEqualToString:@"maskIdOrder"]) on = self.maskIdOrder;
+        else if ([r.prefKey isEqualToString:@"maskEmailIP"]) on = self.maskEmailIP;
+        else if ([r.prefKey isEqualToString:@"maskAddress"]) on = self.maskAddress;
+        if (on) [out addObject:r];
+    }
+
+    NSMutableArray<NSString *> *allKws = [NSMutableArray arrayWithArray:self.tempKeywords];
+    if (self.prefsKeywordsRaw.length > 0) {
+        NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@",，、\n"];
+        for (NSString *part in [self.prefsKeywordsRaw componentsSeparatedByCharactersInSet:seps]) {
+            NSString *t = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length > 0) [allKws addObject:t];
+        }
+    }
+
+    for (NSString *kw in allKws) {
+        NSString *escaped = [NSRegularExpression escapedPatternForString:kw];
         NSError *err = nil;
         NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:escaped
                                                                             options:NSRegularExpressionCaseInsensitive
                                                                               error:&err];
         if (rx && !err) {
-            VSRedactionRule *r = [VSRedactionRule new];
+            VSRegRule *r = [VSRegRule new];
             r.regex = rx;
             r.replacement = @"「隐私已隐藏」";
-            [all addObject:r];
+            [out addObject:r];
         }
     }
-    return all;
+    return out;
 }
 
-- (NSString *)redactedStringFromString:(NSString *)input didChange:(BOOL *)didChange {
-    if (didChange) *didChange = NO;
-    if (!input || input.length == 0) return input;
-
-    NSMutableString *working = [input mutableCopy];
-    BOOL changed = NO;
-
-    for (VSRedactionRule *rule in [self allRules]) {
-        NSArray<NSTextCheckingResult *> *matches = [rule.regex matchesInString:working
-                                                                       options:0
-                                                                         range:NSMakeRange(0, working.length)];
-        if (matches.count == 0) continue;
-        changed = YES;
-        for (NSInteger i = (NSInteger)matches.count - 1; i >= 0; i--) {
-            [working replaceCharactersInRange:matches[i].range withString:rule.replacement];
+- (NSString *)redactString:(NSString *)input rules:(NSArray<VSRegRule *> *)rules changed:(BOOL *)changed {
+    if (changed) *changed = NO;
+    if (input.length == 0) return input;
+    NSMutableString *work = [input mutableCopy];
+    BOOL did = NO;
+    for (VSRegRule *r in rules) {
+        NSArray<NSTextCheckingResult *> *ms = [r.regex matchesInString:work options:0 range:NSMakeRange(0, work.length)];
+        if (ms.count == 0) continue;
+        did = YES;
+        for (NSInteger i = (NSInteger)ms.count - 1; i >= 0; i--) {
+            [work replaceCharactersInRange:ms[i].range withString:r.replacement];
         }
     }
-
-    if (didChange) *didChange = changed;
-    return changed ? [working copy] : input;
+    if (changed) *changed = did;
+    return did ? [work copy] : input;
 }
 
-- (NSAttributedString *)redactedAttributedStringFrom:(NSAttributedString *)input didChange:(BOOL *)didChange {
-    if (didChange) *didChange = NO;
-    if (!input || input.length == 0) return input;
-
-    NSMutableAttributedString *working = [input mutableCopy];
-    BOOL changed = NO;
-
-    for (VSRedactionRule *rule in [self allRules]) {
-        NSString *plain = working.string;
-        NSArray<NSTextCheckingResult *> *matches = [rule.regex matchesInString:plain
-                                                                       options:0
-                                                                         range:NSMakeRange(0, plain.length)];
-        if (matches.count == 0) continue;
-        changed = YES;
-        for (NSInteger i = (NSInteger)matches.count - 1; i >= 0; i--) {
-            [working replaceCharactersInRange:matches[i].range withString:rule.replacement];
+- (NSAttributedString *)redactAttributed:(NSAttributedString *)input rules:(NSArray<VSRegRule *> *)rules changed:(BOOL *)changed {
+    if (changed) *changed = NO;
+    if (input.length == 0) return input;
+    NSMutableAttributedString *work = [input mutableCopy];
+    BOOL did = NO;
+    for (VSRegRule *r in rules) {
+        NSString *plain = work.string;
+        NSArray<NSTextCheckingResult *> *ms = [r.regex matchesInString:plain options:0 range:NSMakeRange(0, plain.length)];
+        if (ms.count == 0) continue;
+        did = YES;
+        for (NSInteger i = (NSInteger)ms.count - 1; i >= 0; i--) {
+            [work replaceCharactersInRange:ms[i].range withString:r.replacement];
         }
     }
-
-    if (didChange) *didChange = changed;
-    return changed ? [working copy] : input;
+    if (changed) *changed = did;
+    return did ? [work copy] : input;
 }
 
-#pragma mark - Text Redaction & Restore
-
-- (void)redactLabelIfNeeded:(UILabel *)label {
-    if (!_enabled || !label || VSViewBelongsToHUD(label) || sVSApplyingMutation) return;
-    if (label.tag == kVSAvatarShieldTag || label.tag == kVSAutoShieldTag || label.tag == kVSManualShieldTag) return;
-
-    NSAttributedString *origAttr = objc_getAssociatedObject(label, kVSOriginalAttrTextKey);
-    NSString *origText = objc_getAssociatedObject(label, kVSOriginalTextKey);
-    NSNumber *usedAttrNum = objc_getAssociatedObject(label, kVSUsedAttrKey);
-
-    if (!origAttr && !origText) {
-        if (label.attributedText.length > 0) {
-            origAttr = [label.attributedText copy];
-            objc_setAssociatedObject(label, kVSOriginalAttrTextKey, origAttr, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            objc_setAssociatedObject(label, kVSUsedAttrKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            usedAttrNum = @YES;
-        } else if (label.text.length > 0) {
-            origText = [label.text copy];
-            objc_setAssociatedObject(label, kVSOriginalTextKey, origText, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            objc_setAssociatedObject(label, kVSUsedAttrKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            usedAttrNum = @NO;
-        }
-    }
-
-    BOOL changed = NO;
-    sVSApplyingMutation = YES;
-    if (usedAttrNum.boolValue && origAttr) {
-        NSAttributedString *redacted = [self redactedAttributedStringFrom:origAttr didChange:&changed];
-        if (changed) {
-            label.attributedText = redacted;
-            [self.trackedTextViews addObject:label];
-        }
-    } else if (origText) {
-        NSString *redacted = [self redactedStringFromString:origText didChange:&changed];
-        if (changed) {
-            label.text = redacted;
-            [self.trackedTextViews addObject:label];
-        }
-    }
-    sVSApplyingMutation = NO;
-}
-
-- (void)redactTextViewIfNeeded:(UITextView *)textView {
-    if (!_enabled || !textView || VSViewBelongsToHUD(textView) || sVSApplyingMutation) return;
-    if (textView.isFirstResponder) return;
-
-    NSAttributedString *origAttr = objc_getAssociatedObject(textView, kVSOriginalAttrTextKey);
-    NSString *origText = objc_getAssociatedObject(textView, kVSOriginalTextKey);
-    NSNumber *usedAttrNum = objc_getAssociatedObject(textView, kVSUsedAttrKey);
-
-    if (!origAttr && !origText) {
-        if (textView.attributedText.length > 0) {
-            origAttr = [textView.attributedText copy];
-            objc_setAssociatedObject(textView, kVSOriginalAttrTextKey, origAttr, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            objc_setAssociatedObject(textView, kVSUsedAttrKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            usedAttrNum = @YES;
-        } else if (textView.text.length > 0) {
-            origText = [textView.text copy];
-            objc_setAssociatedObject(textView, kVSOriginalTextKey, origText, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            objc_setAssociatedObject(textView, kVSUsedAttrKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            usedAttrNum = @NO;
-        }
-    }
-
-    BOOL changed = NO;
-    sVSApplyingMutation = YES;
-    if (usedAttrNum.boolValue && origAttr) {
-        NSAttributedString *redacted = [self redactedAttributedStringFrom:origAttr didChange:&changed];
-        if (changed) {
-            textView.attributedText = redacted;
-            [self.trackedTextViews addObject:textView];
-        }
-    } else if (origText) {
-        NSString *redacted = [self redactedStringFromString:origText didChange:&changed];
-        if (changed) {
-            textView.text = redacted;
-            [self.trackedTextViews addObject:textView];
-        }
-    }
-    sVSApplyingMutation = NO;
-}
-
-- (void)redactTextFieldIfNeeded:(UITextField *)textField {
-    if (!_enabled || !textField || VSViewBelongsToHUD(textField) || sVSApplyingMutation) return;
-    if (textField.isFirstResponder || textField.secureTextEntry) return;
-
-    NSString *origText = objc_getAssociatedObject(textField, kVSOriginalTextKey);
-    if (!origText && textField.text.length > 0) {
-        origText = [textField.text copy];
-        objc_setAssociatedObject(textField, kVSOriginalTextKey, origText, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    }
-
-    if (origText.length > 0) {
-        BOOL changed = NO;
-        NSString *redacted = [self redactedStringFromString:origText didChange:&changed];
-        if (changed) {
-            sVSApplyingMutation = YES;
-            textField.text = redacted;
-            sVSApplyingMutation = NO;
-            [self.trackedTextViews addObject:textField];
-        }
-    }
-}
-
-#pragma mark - Avatar & Custom View Shielding
-
-- (BOOL)looksLikeAvatarImageView:(UIImageView *)iv {
-    if (!iv || iv.hidden || iv.alpha < 0.05 || !iv.image || VSViewBelongsToHUD(iv)) return NO;
-    CGRect b = iv.bounds;
-    CGFloat w = b.size.width;
-    CGFloat h = b.size.height;
-    if (w < 26.0 || w > 96.0 || h < 26.0 || h > 96.0) return NO;
-    if (fabs(w - h) > MAX(w, h) * 0.22) return NO;
-
-    NSString *clsName = NSStringFromClass([iv class]).lowercaseString;
-    if ([clsName containsString:@"avatar"] ||
-        [clsName containsString:@"head"] ||
-        [clsName containsString:@"portrait"] ||
-        [clsName containsString:@"profile"]) {
-        return YES;
-    }
-
-    if (iv.layer.cornerRadius >= 3.5 || iv.layer.mask != nil) {
-        return YES;
-    }
-    if (iv.superview && (iv.superview.layer.cornerRadius >= 3.5 || iv.superview.layer.mask != nil)) {
-        CGSize sb = iv.superview.bounds.size;
-        if (fabs(sb.width - w) <= 6.0 && fabs(sb.height - h) <= 6.0) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
-- (void)redactAvatarIfNeeded:(UIImageView *)imageView {
-    if (!_enabled || !_maskAvatars || !imageView) return;
-    if (![self looksLikeAvatarImageView:imageView]) return;
-    if ([imageView viewWithTag:kVSAvatarShieldTag]) return;
-
-    UIView *shield = [[UIView alloc] initWithFrame:imageView.bounds];
-    shield.tag = kVSAvatarShieldTag;
-    shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shield.backgroundColor = VSSolidShieldColor(imageView);
-    shield.userInteractionEnabled = NO;
-    shield.clipsToBounds = YES;
-
-    CGFloat cr = imageView.layer.cornerRadius;
-    if (cr <= 0.1 && imageView.superview) {
-        cr = imageView.superview.layer.cornerRadius;
-    }
-    if (cr <= 0.1) {
-        cr = MIN(imageView.bounds.size.width, imageView.bounds.size.height) * 0.22;
-    }
-    shield.layer.cornerRadius = cr;
-
-    if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:MIN(imageView.bounds.size.width * 0.44, 24.0)
-                                                                                          weight:UIImageSymbolWeightMedium];
-        UIImage *personImg = [UIImage systemImageNamed:@"person.fill" withConfiguration:cfg];
-        UIImageView *icon = [[UIImageView alloc] initWithImage:personImg];
-        icon.tintColor = VSSolidShieldTextColor(imageView);
-        icon.contentMode = UIViewContentModeCenter;
-        icon.frame = shield.bounds;
-        icon.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [shield addSubview:icon];
-    }
-
-    [imageView addSubview:shield];
-    [self.activeShieldViews addObject:shield];
-}
-
-- (void)addOpaqueCapsuleShieldToView:(UIView *)target tag:(NSInteger)tag labelText:(NSString *)title {
+- (void)addOpaqueShieldToView:(UIView *)target tag:(NSInteger)tag title:(NSString *)title {
     if (!target || [target viewWithTag:tag]) return;
     CGRect b = target.bounds;
     if (b.size.width < 12.0 || b.size.height < 12.0) return;
@@ -481,7 +785,7 @@ static UIView *VSFindSecureContainerInTextField(UITextField *tf) {
     UIView *shield = [[UIView alloc] initWithFrame:b];
     shield.tag = tag;
     shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    shield.backgroundColor = VSSolidShieldColor(target);
+    shield.backgroundColor = VSShieldBgColor(target);
     shield.layer.cornerRadius = MIN(10.0, MIN(b.size.width, b.size.height) * 0.25);
     shield.clipsToBounds = YES;
     shield.userInteractionEnabled = (tag == kVSManualShieldTag);
@@ -492,606 +796,186 @@ static UIView *VSFindSecureContainerInTextField(UITextField *tf) {
     lbl.text = title;
     lbl.textAlignment = NSTextAlignmentCenter;
     lbl.font = [UIFont systemFontOfSize:MAX(10.0, MIN(13.0, b.size.height * 0.45)) weight:UIFontWeightMedium];
-    lbl.textColor = VSSolidShieldTextColor(target);
+    lbl.textColor = VSShieldFgColor(target);
     lbl.adjustsFontSizeToFitWidth = YES;
     lbl.minimumScaleFactor = 0.6;
     [shield addSubview:lbl];
 
-    if (tag == kVSManualShieldTag) {
-        UITapGestureRecognizer *unmaskTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleManualShieldTap:)];
-        [shield addGestureRecognizer:unmaskTap];
-    }
-
     [target addSubview:shield];
-    [self.activeShieldViews addObject:shield];
+    [self.activeShields addObject:shield];
 }
 
-- (void)handleManualShieldTap:(UITapGestureRecognizer *)gr {
-    if (!self.manualPickMode) return;
-    UIView *shield = gr.view;
-    [shield removeFromSuperview];
-    [self.activeShieldViews removeObject:shield];
-    [self triggerLightHaptic];
+- (BOOL)isLikelyAvatar:(UIImageView *)iv {
+    if (!iv || iv.hidden || iv.alpha < 0.05 || !iv.image) return NO;
+    CGRect b = iv.bounds;
+    CGFloat w = b.size.width, h = b.size.height;
+    if (w < 26.0 || w > 96.0 || h < 26.0 || h > 96.0) return NO;
+    if (fabs(w - h) > MAX(w, h) * 0.22) return NO;
+
+    NSString *cls = NSStringFromClass([iv class]).lowercaseString;
+    if ([cls containsString:@"avatar"] || [cls containsString:@"head"] || [cls containsString:@"portrait"] || [cls containsString:@"profile"]) {
+        return YES;
+    }
+    if (iv.layer.cornerRadius >= 3.5 || iv.layer.mask != nil) return YES;
+    if (iv.superview && (iv.superview.layer.cornerRadius >= 3.5 || iv.superview.layer.mask != nil)) {
+        CGSize sb = iv.superview.bounds.size;
+        if (fabs(sb.width - w) <= 6.0 && fabs(sb.height - h) <= 6.0) return YES;
+    }
+    return NO;
 }
 
-- (void)redactCustomViewIfNeeded:(UIView *)view {
-    if (!_enabled || !view || view.hidden || view.alpha < 0.05 || VSViewBelongsToHUD(view)) return;
-    if ([view isKindOfClass:[UILabel class]] ||
-        [view isKindOfClass:[UITextView class]] ||
-        [view isKindOfClass:[UITextField class]] ||
-        [view isKindOfClass:[UIImageView class]]) {
-        return;
-    }
-    if (view.tag == kVSAvatarShieldTag || view.tag == kVSAutoShieldTag || view.tag == kVSManualShieldTag) return;
+- (void)maskAvatarView:(UIImageView *)iv {
+    if (!self.maskAvatars || ![self isLikelyAvatar:iv] || [iv viewWithTag:kVSAvatarShieldTag]) return;
 
-    CGRect b = view.bounds;
-    if (b.size.width < 20.0 || b.size.height < 14.0 || b.size.height > 260.0) return;
-    if (view.subviews.count > 2) return;
+    UIView *shield = [[UIView alloc] initWithFrame:iv.bounds];
+    shield.tag = kVSAvatarShieldTag;
+    shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    shield.backgroundColor = VSShieldBgColor(iv);
+    shield.userInteractionEnabled = NO;
+    shield.clipsToBounds = YES;
 
-    NSString *candidate = nil;
-    SEL textSel = @selector(text);
-    if ([view respondsToSelector:textSel]) {
-        IMP imp = [view methodForSelector:textSel];
-        if (imp) {
-            id (*getter)(id, SEL) = (id (*)(id, SEL))imp;
-            id val = getter(view, textSel);
-            if ([val isKindOfClass:[NSString class]]) {
-                candidate = (NSString *)val;
-            }
-        }
-    }
-    if (candidate.length == 0 && view.accessibilityLabel.length > 0) {
-        candidate = view.accessibilityLabel;
-    }
-    if (candidate.length == 0) return;
+    CGFloat cr = iv.layer.cornerRadius;
+    if (cr <= 0.1 && iv.superview) cr = iv.superview.layer.cornerRadius;
+    if (cr <= 0.1) cr = MIN(iv.bounds.size.width, iv.bounds.size.height) * 0.22;
+    shield.layer.cornerRadius = cr;
 
-    BOOL matched = NO;
-    [self redactedStringFromString:candidate didChange:&matched];
-    if (matched) {
-        [self addOpaqueCapsuleShieldToView:view tag:kVSAutoShieldTag labelText:@"「隐私已遮挡」"];
-    }
-}
-
-#pragma mark - Full Hierarchy Scan & Restore
-
-- (void)scanViewHierarchy:(UIView *)root {
-    if (!root || VSViewBelongsToHUD(root)) return;
-    if (root.tag == kVSAvatarShieldTag || root.tag == kVSAutoShieldTag || root.tag == kVSManualShieldTag) return;
-
-    if ([root isKindOfClass:[UILabel class]]) {
-        [self redactLabelIfNeeded:(UILabel *)root];
-    } else if ([root isKindOfClass:[UITextView class]]) {
-        [self redactTextViewIfNeeded:(UITextView *)root];
-    } else if ([root isKindOfClass:[UITextField class]]) {
-        [self redactTextFieldIfNeeded:(UITextField *)root];
-    } else if ([root isKindOfClass:[UIImageView class]]) {
-        [self redactAvatarIfNeeded:(UIImageView *)root];
-    } else {
-        [self redactCustomViewIfNeeded:root];
-    }
-
-    NSArray<UIView *> *children = [root.subviews copy];
-    for (UIView *sub in children) {
-        [self scanViewHierarchy:sub];
-    }
-}
-
-- (void)rescanAllAppWindows {
-    if (!_enabled) return;
     if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            for (UIWindow *w in ws.windows) {
-                if (![w isKindOfClass:[VSOverlayWindow class]] && !w.hidden) {
-                    [self scanViewHierarchy:w];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:MIN(iv.bounds.size.width * 0.44, 24.0)
+                                                                                          weight:UIImageSymbolWeightMedium];
+        UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"person.fill" withConfiguration:cfg]];
+        icon.tintColor = VSShieldFgColor(iv);
+        icon.contentMode = UIViewContentModeCenter;
+        icon.frame = shield.bounds;
+        icon.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [shield addSubview:icon];
+    }
+
+    [iv addSubview:shield];
+    [self.activeShields addObject:shield];
+}
+
+- (void)scanView:(UIView *)view rules:(NSArray<VSRegRule *> *)rules depth:(NSInteger)depth {
+    if (!view || view.hidden || view.alpha < 0.02 || depth > 28 || VSIsOurUIView(view)) return;
+
+    @try {
+        if ([view isKindOfClass:[UILabel class]]) {
+            UILabel *lbl = (UILabel *)view;
+            if (!objc_getAssociatedObject(lbl, kVSOrigAttrTextKey) && !objc_getAssociatedObject(lbl, kVSOrigTextKey)) {
+                if (lbl.attributedText.length > 0) {
+                    NSAttributedString *orig = [lbl.attributedText copy];
+                    BOOL ch = NO;
+                    NSAttributedString *red = [self redactAttributed:orig rules:rules changed:&ch];
+                    if (ch) {
+                        objc_setAssociatedObject(lbl, kVSOrigAttrTextKey, orig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                        objc_setAssociatedObject(lbl, kVSUsedAttrKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        lbl.attributedText = red;
+                        [self.trackedTextViews addObject:lbl];
+                    }
+                } else if (lbl.text.length > 0) {
+                    NSString *orig = [lbl.text copy];
+                    BOOL ch = NO;
+                    NSString *red = [self redactString:orig rules:rules changed:&ch];
+                    if (ch) {
+                        objc_setAssociatedObject(lbl, kVSOrigTextKey, orig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                        objc_setAssociatedObject(lbl, kVSUsedAttrKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        lbl.text = red;
+                        [self.trackedTextViews addObject:lbl];
+                    }
+                }
+            }
+        } else if ([view isKindOfClass:[UITextView class]]) {
+            UITextView *tv = (UITextView *)view;
+            if (!tv.isFirstResponder && !objc_getAssociatedObject(tv, kVSOrigAttrTextKey) && !objc_getAssociatedObject(tv, kVSOrigTextKey)) {
+                if (tv.attributedText.length > 0) {
+                    NSAttributedString *orig = [tv.attributedText copy];
+                    BOOL ch = NO;
+                    NSAttributedString *red = [self redactAttributed:orig rules:rules changed:&ch];
+                    if (ch) {
+                        objc_setAssociatedObject(tv, kVSOrigAttrTextKey, orig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                        objc_setAssociatedObject(tv, kVSUsedAttrKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        tv.attributedText = red;
+                        [self.trackedTextViews addObject:tv];
+                    }
+                } else if (tv.text.length > 0) {
+                    NSString *orig = [tv.text copy];
+                    BOOL ch = NO;
+                    NSString *red = [self redactString:orig rules:rules changed:&ch];
+                    if (ch) {
+                        objc_setAssociatedObject(tv, kVSOrigTextKey, orig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                        objc_setAssociatedObject(tv, kVSUsedAttrKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        tv.text = red;
+                        [self.trackedTextViews addObject:tv];
+                    }
+                }
+            }
+        } else if ([view isKindOfClass:[UIImageView class]]) {
+            [self maskAvatarView:(UIImageView *)view];
+        } else {
+            CGRect b = view.bounds;
+            if (b.size.width >= 20.0 && b.size.height >= 14.0 && b.size.height <= 240.0 && view.subviews.count <= 2) {
+                NSString *a11y = view.accessibilityLabel;
+                if (a11y.length > 0) {
+                    BOOL ch = NO;
+                    [self redactString:a11y rules:rules changed:&ch];
+                    if (ch) {
+                        [self addOpaqueShieldToView:view tag:kVSAutoShieldTag title:@"「隐私已遮挡」"];
+                    }
                 }
             }
         }
+    } @catch (NSException *e) {}
+
+    NSArray<UIView *> *subs = [view.subviews copy];
+    for (UIView *sub in subs) {
+        [self scanView:sub rules:rules depth:depth + 1];
     }
 }
 
-- (void)removeShieldsWithTag:(NSInteger)tagFilter {
-    NSArray<UIView *> *shields = [self.activeShieldViews allObjects];
-    for (UIView *shield in shields) {
-        if (tagFilter == 0 || shield.tag == tagFilter) {
-            [shield removeFromSuperview];
-            [self.activeShieldViews removeObject:shield];
-        }
+- (void)applyRedactionsToCurrentWindow {
+    UIWindow *win = VSFindMainAppWindow();
+    if (!win) return;
+    NSArray<VSRegRule *> *rules = [self activeRules];
+    [self scanView:win rules:rules depth:0];
+    if (self.floatingBall.superview == win) {
+        [win bringSubviewToFront:self.floatingBall];
     }
 }
 
-- (void)restoreAllRedactions {
-    sVSApplyingMutation = YES;
-    NSArray<UIView *> *views = [self.trackedTextViews allObjects];
-    for (UIView *v in views) {
-        NSAttributedString *origAttr = objc_getAssociatedObject(v, kVSOriginalAttrTextKey);
-        NSString *origText = objc_getAssociatedObject(v, kVSOriginalTextKey);
-        NSNumber *usedAttrNum = objc_getAssociatedObject(v, kVSUsedAttrKey);
+- (void)restoreAll {
+    self.privacyActive = NO;
+    for (UIView *v in [self.trackedTextViews allObjects]) {
+        @try {
+            NSAttributedString *origAttr = objc_getAssociatedObject(v, kVSOrigAttrTextKey);
+            NSString *origText = objc_getAssociatedObject(v, kVSOrigTextKey);
+            NSNumber *usedAttr = objc_getAssociatedObject(v, kVSUsedAttrKey);
 
-        if ([v isKindOfClass:[UILabel class]]) {
-            UILabel *lbl = (UILabel *)v;
-            if (usedAttrNum.boolValue && origAttr) {
-                lbl.attributedText = origAttr;
-            } else if (origText) {
-                lbl.text = origText;
+            if ([v isKindOfClass:[UILabel class]]) {
+                UILabel *lbl = (UILabel *)v;
+                if (usedAttr.boolValue && origAttr) lbl.attributedText = origAttr;
+                else if (origText) lbl.text = origText;
+            } else if ([v isKindOfClass:[UITextView class]]) {
+                UITextView *tv = (UITextView *)v;
+                if (usedAttr.boolValue && origAttr) tv.attributedText = origAttr;
+                else if (origText) tv.text = origText;
             }
-        } else if ([v isKindOfClass:[UITextView class]]) {
-            UITextView *tv = (UITextView *)v;
-            if (usedAttrNum.boolValue && origAttr) {
-                tv.attributedText = origAttr;
-            } else if (origText) {
-                tv.text = origText;
-            }
-        } else if ([v isKindOfClass:[UITextField class]]) {
-            UITextField *tf = (UITextField *)v;
-            if (origText) {
-                tf.text = origText;
-            }
-        }
-
-        objc_setAssociatedObject(v, kVSOriginalAttrTextKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        objc_setAssociatedObject(v, kVSOriginalTextKey, nil, OBJC_ASSOCIATION_ASSIGN);
-        objc_setAssociatedObject(v, kVSUsedAttrKey, nil, OBJC_ASSOCIATION_ASSIGN);
+            objc_setAssociatedObject(v, kVSOrigAttrTextKey, nil, OBJC_ASSOCIATION_ASSIGN);
+            objc_setAssociatedObject(v, kVSOrigTextKey, nil, OBJC_ASSOCIATION_ASSIGN);
+            objc_setAssociatedObject(v, kVSUsedAttrKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        } @catch (NSException *e) {}
     }
     [self.trackedTextViews removeAllObjects];
-    sVSApplyingMutation = NO;
 
-    [self removeShieldsWithTag:0];
-}
-
-#pragma mark - Mode Toggle & Haptics
-
-- (void)triggerLightHaptic {
-    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-    [gen prepare];
-    [gen impactOccurred];
-}
-
-- (void)togglePrivacyMode {
-    [self setPrivacyEnabled:!_enabled];
-}
-
-- (void)setPrivacyEnabled:(BOOL)enabled {
-    if (_enabled == enabled) return;
-    _enabled = enabled;
-    [self triggerLightHaptic];
-
-    if (_enabled) {
-        [self showHUD];
-        [self rescanAllAppWindows];
-    } else {
-        self.manualPickMode = NO;
-        [self hideHUD];
-        [self restoreAllRedactions];
+    for (UIView *s in [self.activeShields allObjects]) {
+        [s removeFromSuperview];
     }
-}
-
-#pragma mark - Floating Screenshot-Invisible HUD
-
-- (UIButton *)makePillButtonWithTitle:(NSString *)title action:(SEL)action {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-    btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-    btn.layer.cornerRadius = 12.0;
-    btn.contentEdgeInsets = UIEdgeInsetsMake(5, 9, 5, 9);
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return btn;
-}
-
-- (void)updateHUDButtonStates {
-    UIColor *activeBlue = [UIColor colorWithRed:0.22 green:0.66 blue:0.98 alpha:0.95];
-    UIColor *inactiveBg = [UIColor colorWithWhite:1.0 alpha:0.12];
-
-    self.avatarBtn.backgroundColor = self.maskAvatars ? activeBlue : inactiveBg;
-    self.pickBtn.backgroundColor   = self.manualPickMode ? activeBlue : inactiveBg;
-    [self.pickBtn setTitle:(self.manualPickMode ? @"点选✓" : @"补遮") forState:UIControlStateNormal];
-
-    self.manualPickerOverlay.hidden = !self.manualPickMode;
-}
-
-- (void)ensureOverlayWindow {
-    if (self.overlayWindow) return;
-    UIWindowScene *scene = VSActiveWindowScene();
-    if (!scene) return;
-
-    VSOverlayWindow *win = [[VSOverlayWindow alloc] initWithWindowScene:scene];
-    win.windowLevel = UIWindowLevelAlert + 50.0;
-    win.backgroundColor = [UIColor clearColor];
-    win.hidden = YES;
-
-    UIViewController *rootVC = [UIViewController new];
-    rootVC.view.backgroundColor = [UIColor clearColor];
-    win.rootViewController = rootVC;
-
-    UIView *picker = [[UIView alloc] initWithFrame:win.bounds];
-    picker.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    picker.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.95 alpha:0.06];
-    picker.hidden = YES;
-    UITapGestureRecognizer *pickTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleManualPickTap:)];
-    [picker addGestureRecognizer:pickTap];
-    [rootVC.view addSubview:picker];
-    self.manualPickerOverlay = picker;
-    win.manualPickerView = picker;
-
-    UITextField *secureHost = [[UITextField alloc] initWithFrame:win.bounds];
-    secureHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    secureHost.secureTextEntry = YES;
-    secureHost.userInteractionEnabled = YES;
-    secureHost.backgroundColor = [UIColor clearColor];
-    [rootVC.view addSubview:secureHost];
-    [secureHost layoutIfNeeded];
-
-    UIView *secureCanvas = VSFindSecureContainerInTextField(secureHost);
-    UIView *hudParent = secureCanvas ?: rootVC.view;
-    hudParent.userInteractionEnabled = YES;
-
-    CGFloat pillW = 286.0;
-    CGFloat pillH = 38.0;
-    CGFloat topY = 62.0;
-    if (win.safeAreaInsets.top > 20.0) {
-        topY = win.safeAreaInsets.top + 8.0;
-    }
-
-    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake((win.bounds.size.width - pillW) * 0.5, topY, pillW, pillH)];
-    pill.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.14 alpha:0.88];
-    pill.layer.cornerRadius = pillH * 0.5;
-    pill.layer.borderWidth = 0.8;
-    pill.layer.borderColor = [UIColor colorWithRed:0.45 green:0.78 blue:1.0 alpha:0.35].CGColor;
-    pill.layer.shadowColor = [UIColor blackColor].CGColor;
-    pill.layer.shadowOpacity = 0.28;
-    pill.layer.shadowRadius = 10.0;
-    pill.layer.shadowOffset = CGSizeMake(0, 4);
-
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHUDPan:)];
-    [pill addGestureRecognizer:pan];
-
-    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectInset(pill.bounds, 10, 4)];
-    stack.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    stack.axis = UILayoutConstraintAxisHorizontal;
-    stack.alignment = UIStackViewAlignmentCenter;
-    stack.distribution = UIStackViewDistributionEqualSpacing;
-    stack.spacing = 6.0;
-
-    UILabel *badge = [UILabel new];
-    badge.text = @"🔒隐私";
-    badge.textColor = [UIColor colorWithRed:0.65 green:0.86 blue:1.0 alpha:1.0];
-    badge.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
-
-    self.avatarBtn = [self makePillButtonWithTitle:@"头像" action:@selector(onTapAvatarToggle)];
-    self.pickBtn   = [self makePillButtonWithTitle:@"补遮" action:@selector(onTapPickToggle)];
-    UIButton *kwBtn   = [self makePillButtonWithTitle:@"+词" action:@selector(onTapKeywords)];
-    UIButton *exitBtn = [self makePillButtonWithTitle:@"还原" action:@selector(onTapRestore)];
-    exitBtn.backgroundColor = [UIColor colorWithRed:0.86 green:0.26 blue:0.28 alpha:0.9];
-
-    [stack addArrangedSubview:badge];
-    [stack addArrangedSubview:self.avatarBtn];
-    [stack addArrangedSubview:self.pickBtn];
-    [stack addArrangedSubview:kwBtn];
-    [stack addArrangedSubview:exitBtn];
-    [pill addSubview:stack];
-
-    [hudParent addSubview:pill];
-    self.hudPill = pill;
-    win.interactivePillView = pill;
-    self.overlayWindow = win;
-    [self updateHUDButtonStates];
-}
-
-- (void)showHUD {
-    [self ensureOverlayWindow];
-    self.overlayWindow.hidden = NO;
-    self.hudPill.hidden = NO;
-    [self updateHUDButtonStates];
-}
-
-- (void)hideHUD {
-    self.manualPickerOverlay.hidden = YES;
-    self.hudPill.hidden = YES;
-    self.overlayWindow.hidden = YES;
-}
-
-- (void)handleHUDPan:(UIPanGestureRecognizer *)pan {
-    UIView *pill = pan.view;
-    CGPoint delta = [pan translationInView:pill.superview];
-    CGPoint next = CGPointMake(pill.center.x + delta.x, pill.center.y + delta.y);
-    CGRect bounds = self.overlayWindow.bounds;
-    CGFloat halfW = pill.bounds.size.width * 0.5 + 8.0;
-    CGFloat halfH = pill.bounds.size.height * 0.5 + 8.0;
-    next.x = MAX(halfW, MIN(bounds.size.width - halfW, next.x));
-    next.y = MAX(halfH + 24.0, MIN(bounds.size.height - halfH - 20.0, next.y));
-    pill.center = next;
-    [pan setTranslation:CGPointZero inView:pill.superview];
-}
-
-- (void)onTapAvatarToggle {
-    self.maskAvatars = !self.maskAvatars;
-    [NSUserDefaults.standardUserDefaults setBool:self.maskAvatars forKey:kVSMaskAvatarsDefaultsKey];
-    [self triggerLightHaptic];
-    [self updateHUDButtonStates];
-
-    if (self.maskAvatars) {
-        [self rescanAllAppWindows];
-    } else {
-        [self removeShieldsWithTag:kVSAvatarShieldTag];
-    }
-}
-
-- (void)onTapPickToggle {
-    self.manualPickMode = !self.manualPickMode;
-    [self triggerLightHaptic];
-    [self updateHUDButtonStates];
-}
-
-- (void)onTapRestore {
-    [self setPrivacyEnabled:NO];
-}
-
-- (void)onTapKeywords {
-    UIWindow *appWin = VSActiveAppWindow();
-    UIViewController *presenter = appWin.rootViewController;
-    while (presenter.presentedViewController) {
-        presenter = presenter.presentedViewController;
-    }
-    if (!presenter) return;
-
-    NSString *current = self.customKeywords.count > 0
-        ? [self.customKeywords componentsJoinedByString:@"、"]
-        : @"暂无";
-
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"自定义隐藏关键词"
-                                                                   message:[NSString stringWithFormat:@"当前已添加：%@\n输入要隐藏的姓名、微信号或词条（可用逗号分隔）", current]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"例如：张三, wxid_xxx";
-    }];
-
-    [alert addAction:[UIAlertAction actionWithTitle:@"添加并立即遮挡" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSString *raw = alert.textFields.firstObject.text ?: @"";
-        NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@",，、\n"];
-        for (NSString *part in [raw componentsSeparatedByCharactersInSet:seps]) {
-            NSString *trimmed = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (trimmed.length > 0 && ![self.customKeywords containsObject:trimmed]) {
-                [self.customKeywords addObject:trimmed];
-            }
-        }
-        [NSUserDefaults.standardUserDefaults setObject:self.customKeywords forKey:kVSCustomKeywordsDefaultsKey];
-        [self rescanAllAppWindows];
-    }]];
-
-    if (self.customKeywords.count > 0) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"清空自定义词" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            [self.customKeywords removeAllObjects];
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:kVSCustomKeywordsDefaultsKey];
-            [self restoreAllRedactions];
-            [self rescanAllAppWindows];
-        }]];
-    }
-
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [presenter presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)handleManualPickTap:(UITapGestureRecognizer *)gr {
-    UIWindow *appWin = VSActiveAppWindow();
-    if (!appWin) return;
-
-    CGPoint ptInOverlay = [gr locationInView:self.overlayWindow];
-    CGPoint ptInApp = [self.overlayWindow convertPoint:ptInOverlay toView:appWin];
-
-    UIView *hit = [appWin hitTest:ptInApp withEvent:nil];
-    if (!hit || hit == appWin) return;
-
-    if (hit.tag == kVSManualShieldTag) {
-        UIView *shield = [hit isKindOfClass:[UILabel class]] ? hit.superview : hit;
-        [shield removeFromSuperview];
-        [self.activeShieldViews removeObject:shield];
-        [self triggerLightHaptic];
-        return;
-    }
-
-    CGRect screenBounds = appWin.bounds;
-    if (hit.bounds.size.height > screenBounds.size.height * 0.72 &&
-        hit.bounds.size.width  > screenBounds.size.width  * 0.85) {
-        return;
-    }
-
-    [self addOpaqueCapsuleShieldToView:hit tag:kVSManualShieldTag labelText:@"已遮挡"];
-    [self triggerLightHaptic];
-}
-
-#pragma mark - Trigger Gestures
-
-- (void)installGesturesOnWindow:(UIWindow *)window {
-    if (!window || [window isKindOfClass:[VSOverlayWindow class]]) return;
-    if ([objc_getAssociatedObject(window, kVSGesturesInstalledKey) boolValue]) return;
-    objc_setAssociatedObject(window, kVSGesturesInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    UITapGestureRecognizer *tripleDoubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTriggerGesture:)];
-    tripleDoubleTap.numberOfTouchesRequired = 3;
-    tripleDoubleTap.numberOfTapsRequired = 2;
-    tripleDoubleTap.cancelsTouchesInView = NO;
-    tripleDoubleTap.delaysTouchesBegan = NO;
-    tripleDoubleTap.delegate = self;
-    [window addGestureRecognizer:tripleDoubleTap];
-
-    UILongPressGestureRecognizer *topHold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleTopHoldGesture:)];
-    topHold.minimumPressDuration = 0.55;
-    topHold.cancelsTouchesInView = NO;
-    topHold.delaysTouchesBegan = NO;
-    topHold.delegate = self;
-    topHold.name = @"VeilShotTopHold";
-    [window addGestureRecognizer:topHold];
-}
-
-- (void)handleTriggerGesture:(UIGestureRecognizer *)gr {
-    if (gr.state == UIGestureRecognizerStateRecognized) {
-        [self togglePrivacyMode];
-    }
-}
-
-- (void)handleTopHoldGesture:(UILongPressGestureRecognizer *)gr {
-    if (gr.state == UIGestureRecognizerStateBegan) {
-        [self togglePrivacyMode];
-    }
-}
-
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gr {
-    if ([gr.name isEqualToString:@"VeilShotTopHold"]) {
-        CGPoint loc = [gr locationInView:gr.view];
-        return loc.y <= 64.0;
-    }
-    return YES;
-}
-
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g1 shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)g2 {
-    return YES;
+    [self.activeShields removeAllObjects];
 }
 
 @end
 
-#pragma mark - Logos Hooks
-
-%hook UIWindow
-
-- (void)makeKeyAndVisible {
-    %orig;
-    if (!VSShouldSkipProcess()) {
-        [[VSPrivacyManager shared] installGesturesOnWindow:self];
-    }
+%ctor {
+    if (!VSShouldRunInCurrentProcess()) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [VSManager shared];
+    });
 }
-
-- (void)becomeKeyWindow {
-    %orig;
-    if (!VSShouldSkipProcess()) {
-        [[VSPrivacyManager shared] installGesturesOnWindow:self];
-    }
-}
-
-%end
-
-%hook UILabel
-
-- (void)setText:(NSString *)text {
-    if (VSShouldSkipProcess() || sVSApplyingMutation || ![VSPrivacyManager shared].enabled || VSViewBelongsToHUD(self)) {
-        %orig;
-        return;
-    }
-    objc_setAssociatedObject(self, kVSOriginalTextKey, [text copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(self, kVSOriginalAttrTextKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(self, kVSUsedAttrKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    BOOL changed = NO;
-    NSString *redacted = [[VSPrivacyManager shared] redactedStringFromString:text didChange:&changed];
-    if (changed) {
-        [[VSPrivacyManager shared].trackedTextViews addObject:self];
-        %orig(redacted);
-    } else {
-        %orig(text);
-    }
-}
-
-- (void)setAttributedText:(NSAttributedString *)attributedText {
-    if (VSShouldSkipProcess() || sVSApplyingMutation || ![VSPrivacyManager shared].enabled || VSViewBelongsToHUD(self)) {
-        %orig;
-        return;
-    }
-    objc_setAssociatedObject(self, kVSOriginalAttrTextKey, [attributedText copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(self, kVSOriginalTextKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(self, kVSUsedAttrKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    BOOL changed = NO;
-    NSAttributedString *redacted = [[VSPrivacyManager shared] redactedAttributedStringFrom:attributedText didChange:&changed];
-    if (changed) {
-        [[VSPrivacyManager shared].trackedTextViews addObject:self];
-        %orig(redacted);
-    } else {
-        %orig(attributedText);
-    }
-}
-
-- (void)didMoveToWindow {
-    %orig;
-    if (!VSShouldSkipProcess() && self.window && [VSPrivacyManager shared].enabled) {
-        [[VSPrivacyManager shared] redactLabelIfNeeded:self];
-    }
-}
-
-%end
-
-%hook UITextView
-
-- (void)setText:(NSString *)text {
-    if (VSShouldSkipProcess() || sVSApplyingMutation || ![VSPrivacyManager shared].enabled || self.isFirstResponder || VSViewBelongsToHUD(self)) {
-        %orig;
-        return;
-    }
-    objc_setAssociatedObject(self, kVSOriginalTextKey, [text copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(self, kVSUsedAttrKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    BOOL changed = NO;
-    NSString *redacted = [[VSPrivacyManager shared] redactedStringFromString:text didChange:&changed];
-    if (changed) {
-        [[VSPrivacyManager shared].trackedTextViews addObject:self];
-        %orig(redacted);
-    } else {
-        %orig(text);
-    }
-}
-
-- (void)setAttributedText:(NSAttributedString *)attributedText {
-    if (VSShouldSkipProcess() || sVSApplyingMutation || ![VSPrivacyManager shared].enabled || self.isFirstResponder || VSViewBelongsToHUD(self)) {
-        %orig;
-        return;
-    }
-    objc_setAssociatedObject(self, kVSOriginalAttrTextKey, [attributedText copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(self, kVSUsedAttrKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    BOOL changed = NO;
-    NSAttributedString *redacted = [[VSPrivacyManager shared] redactedAttributedStringFrom:attributedText didChange:&changed];
-    if (changed) {
-        [[VSPrivacyManager shared].trackedTextViews addObject:self];
-        %orig(redacted);
-    } else {
-        %orig(attributedText);
-    }
-}
-
-- (void)didMoveToWindow {
-    %orig;
-    if (!VSShouldSkipProcess() && self.window && [VSPrivacyManager shared].enabled) {
-        [[VSPrivacyManager shared] redactTextViewIfNeeded:self];
-    }
-}
-
-%end
-
-%hook UIImageView
-
-- (void)setImage:(UIImage *)image {
-    %orig;
-    if (!VSShouldSkipProcess() && image && self.window && [VSPrivacyManager shared].enabled && [VSPrivacyManager shared].maskAvatars) {
-        __weak UIImageView *weakSelf = self;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (weakSelf) {
-                [[VSPrivacyManager shared] redactAvatarIfNeeded:weakSelf];
-            }
-        });
-    }
-}
-
-- (void)didMoveToWindow {
-    %orig;
-    if (!VSShouldSkipProcess() && self.window && [VSPrivacyManager shared].enabled && [VSPrivacyManager shared].maskAvatars) {
-        __weak UIImageView *weakSelf = self;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (weakSelf) {
-                [[VSPrivacyManager shared] redactAvatarIfNeeded:weakSelf];
-            }
-        });
-    }
-}
-
-%end
