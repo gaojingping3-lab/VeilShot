@@ -1,0 +1,9 @@
+Package: com.veilshot.privacy
+Name: VeilShot
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: Anti-reverse-engineering live privacy shield before screenshots & screen recordings (RootHide). Replaces sensitive text with fixed-length tokens, masks avatars with opaque shields, supports tap-to-mask, and hides its own HUD from captures.
+Maintainer: VeilShot
+Author: VeilShot
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000)
