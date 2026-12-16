@@ -2,12 +2,58 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
-#import <Vision/Vision.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <notify.h>
 
 static CFStringRef const kVSPrefsDomain = CFSTR("com.veilshot.privacy.prefs");
 static const char *const kVSPrefsNotifyName = "com.veilshot.privacy.prefs/ReloadPrefs";
+
+static NSString *VSGuardFilePath(void) {
+    NSString *caches = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"];
+    return [caches stringByAppendingPathComponent:@"com.veilshot.privacy.guard.plist"];
+}
+
+static BOOL VSCrashGuardShouldAbortStartup(void) {
+    @try {
+        NSString *path = VSGuardFilePath();
+        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        BOOL prevIncomplete = [dict[@"pendingBoot"] boolValue];
+        NSTimeInterval prevTs = [dict[@"lastStart"] doubleValue];
+        NSInteger failCount = [dict[@"failCount"] integerValue];
+
+        if (prevIncomplete && (now - prevTs) < 45.0) {
+            failCount += 1;
+        } else if ((now - prevTs) >= 45.0) {
+            failCount = 0;
+        }
+
+        if (failCount >= 2) {
+            dict[@"pendingBoot"] = @NO;
+            dict[@"failCount"] = @(0);
+            dict[@"trippedAt"] = @(now);
+            [dict writeToFile:path atomically:YES];
+            return YES;
+        }
+
+        dict[@"pendingBoot"] = @YES;
+        dict[@"lastStart"] = @(now);
+        dict[@"failCount"] = @(failCount);
+        [dict writeToFile:path atomically:YES];
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            @try {
+                NSMutableDictionary *ok = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
+                ok[@"pendingBoot"] = @NO;
+                ok[@"failCount"] = @(0);
+                [ok writeToFile:path atomically:YES];
+            } @catch (NSException *e) {}
+        });
+    } @catch (NSException *e) {}
+    return NO;
+}
 
 @interface VSMaskItem : NSObject
 @property (nonatomic, assign) CGRect rect;
@@ -69,62 +115,69 @@ static NSArray<VSRegRule *> *VSBuiltInRules(void) {
     return rules;
 }
 
-static UIImage *VSNormalizeCGImageToScreen(CGImageRef cgImg) {
-    if (!cgImg) return nil;
-    CGSize screenSize = [UIScreen mainScreen].bounds.size;
-    CGFloat screenScale = [UIScreen mainScreen].scale;
+static BOOL VSEnsureVisionFrameworkLoaded(void) {
+    static BOOL loaded = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        if (NSClassFromString(@"VNRecognizeTextRequest")) {
+            loaded = YES;
+            return;
+        }
+        void *handle = dlopen("/System/Library/Frameworks/Vision.framework/Vision", RTLD_LAZY | RTLD_LOCAL);
+        loaded = (handle != NULL && NSClassFromString(@"VNRecognizeTextRequest") != Nil);
+    });
+    return loaded;
+}
+
+static UIImage *VSRenderScreenShotOriented(UIImage *rawShot) {
+    if (!rawShot || !rawShot.CGImage) return nil;
+    UIScreen *screen = [UIScreen mainScreen];
+    CGSize screenSize = screen.bounds.size;
     if (screenSize.width < 10.0 || screenSize.height < 10.0) return nil;
 
-    size_t cgW = CGImageGetWidth(cgImg);
-    size_t cgH = CGImageGetHeight(cgImg);
-    if (cgW == 0 || cgH == 0) return nil;
-
-    BOOL screenPortrait = (screenSize.height >= screenSize.width);
-    BOOL imgLandscape = (cgW > cgH);
-    BOOL needsRotate = (screenPortrait && imgLandscape) || (!screenPortrait && !imgLandscape);
+    id<UICoordinateSpace> fixed = screen.fixedCoordinateSpace;
+    id<UICoordinateSpace> current = screen.coordinateSpace;
+    CGPoint o = [fixed convertPoint:CGPointZero toCoordinateSpace:current];
+    CGPoint x = [fixed convertPoint:CGPointMake(1, 0) toCoordinateSpace:current];
+    CGPoint y = [fixed convertPoint:CGPointMake(0, 1) toCoordinateSpace:current];
+    CGAffineTransform transform = CGAffineTransformMake(x.x - o.x, x.y - o.y,
+                                                        y.x - o.x, y.y - o.y,
+                                                        o.x, o.y);
 
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-    fmt.scale = screenScale;
+    fmt.scale = screen.scale;
     fmt.opaque = YES;
 
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:screenSize format:fmt];
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        UIImage *raw = [UIImage imageWithCGImage:cgImg
-                                           scale:1.0
-                                     orientation:(needsRotate ? UIImageOrientationRight : UIImageOrientationUp)];
-        [raw drawInRect:CGRectMake(0, 0, screenSize.width, screenSize.height)];
+        CGContextRef cg = ctx.CGContext;
+        CGContextSaveGState(cg);
+        CGContextConcatCTM(cg, transform);
+        [rawShot drawInRect:fixed.bounds];
+        CGContextRestoreGState(cg);
     }];
 }
 
 static UIImage *VSCaptureCurrentScreenImage(void) {
     @try {
+        typedef UIImage * NS_RETURNS_RETAINED (*VSCreateScreenUIImageFn)(void);
+        VSCreateScreenUIImageFn fnUI = (VSCreateScreenUIImageFn)dlsym(RTLD_DEFAULT, "_UICreateScreenUIImage");
+        if (fnUI) {
+            UIImage *imgObj = fnUI();
+            if ([imgObj isKindOfClass:[UIImage class]] && imgObj.CGImage) {
+                UIImage *norm = VSRenderScreenShotOriented(imgObj);
+                if (norm) return norm;
+            }
+        }
+
         typedef CGImageRef (*VSCreateScreenCGImageFn)(void);
         VSCreateScreenCGImageFn fnCG = (VSCreateScreenCGImageFn)dlsym(RTLD_DEFAULT, "UICreateScreenImage");
         if (fnCG) {
             CGImageRef cg = fnCG();
             if (cg) {
-                UIImage *img = VSNormalizeCGImageToScreen(cg);
+                UIImage *raw = [UIImage imageWithCGImage:cg scale:1.0 orientation:UIImageOrientationUp];
                 CGImageRelease(cg);
-                if (img) return img;
-            }
-        }
-
-        typedef UIImage *(*VSCreateScreenUIImageRotFn)(BOOL);
-        VSCreateScreenUIImageRotFn fnRot = (VSCreateScreenUIImageRotFn)dlsym(RTLD_DEFAULT, "_UICreateScreenUIImageWithRotation");
-        if (fnRot) {
-            UIImage *imgObj = fnRot(YES);
-            if ([imgObj isKindOfClass:[UIImage class]] && imgObj.CGImage) {
-                UIImage *norm = VSNormalizeCGImageToScreen(imgObj.CGImage);
-                if (norm) return norm;
-            }
-        }
-
-        typedef UIImage *(*VSCreateScreenUIImageFn)(void);
-        VSCreateScreenUIImageFn fnUI = (VSCreateScreenUIImageFn)dlsym(RTLD_DEFAULT, "_UICreateScreenUIImage");
-        if (fnUI) {
-            UIImage *imgObj = fnUI();
-            if ([imgObj isKindOfClass:[UIImage class]] && imgObj.CGImage) {
-                UIImage *norm = VSNormalizeCGImageToScreen(imgObj.CGImage);
+                UIImage *norm = VSRenderScreenShotOriented(raw);
                 if (norm) return norm;
             }
         }
@@ -139,6 +192,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 @implementation VSOverlayWindow
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden) return nil;
     UIView *hit = [super hitTest:point withEvent:event];
     if (!hit || hit == self || hit == self.rootViewController.view || hit == self.passThroughContainer) {
         return nil;
@@ -200,6 +254,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
 @interface VSOverlayManager : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, assign) BOOL started;
+@property (nonatomic, assign) BOOL isRefreshingVisibility;
 @property (nonatomic, assign) BOOL isDeviceLocked;
 @property (nonatomic, assign) BOOL hiddenForScreenshot;
 @property (nonatomic, assign) BOOL isBusyScanning;
@@ -249,6 +304,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     if (self) {
         _masks = [NSMutableArray array];
         _savedBallCenter = CGPointZero;
+        _isDeviceLocked = YES;
         _tweakEnabled = YES;
         _showFloatingBall = YES;
         _showMaskLabels = YES;
@@ -259,17 +315,39 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
         _maskAddress = YES;
         _maskAvatars = YES;
         _customKeywords = @"";
+        _prefsNotifyToken = -1;
+        _lockNotifyToken = -1;
     }
     return self;
+}
+
+- (BOOL)querySystemLockState {
+    @try {
+        Class cls = NSClassFromString(@"SBLockScreenManager");
+        if (cls && [cls respondsToSelector:@selector(sharedInstance)]) {
+            id manager = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance));
+            if (manager && [manager respondsToSelector:@selector(isUILocked)]) {
+                return ((BOOL (*)(id, SEL))objc_msgSend)(manager, @selector(isUILocked));
+            }
+        }
+    } @catch (NSException *e) {}
+
+    if (self.lockNotifyToken >= 0) {
+        uint64_t state = 1;
+        if (notify_get_state(self.lockNotifyToken, &state) == NOTIFY_STATUS_OK) {
+            return (state != 0);
+        }
+    }
+    return YES;
 }
 
 - (void)start {
     if (self.started) return;
     if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
+    if (VSCrashGuardShouldAbortStartup()) return;
     self.started = YES;
 
     [self reloadPrefs];
-    [self setupWindow];
 
     __weak typeof(self) weakSelf = self;
     notify_register_dispatch(kVSPrefsNotifyName, &_prefsNotifyToken, dispatch_get_main_queue(), ^(int token) {
@@ -280,15 +358,11 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     notify_register_dispatch("com.apple.springboard.lockstate", &_lockNotifyToken, dispatch_get_main_queue(), ^(int token) {
         uint64_t state = 0;
         notify_get_state(token, &state);
-        weakSelf.isDeviceLocked = (state != 0);
+        weakSelf.isDeviceLocked = (state != 0) || [weakSelf querySystemLockState];
         [weakSelf refreshVisibilityAndAppearance];
     });
 
-    uint64_t initLock = 0;
-    if (notify_get_state(_lockNotifyToken, &initLock) == NOTIFY_STATUS_OK) {
-        self.isDeviceLocked = (initLock != 0);
-    }
-
+    self.isDeviceLocked = [self querySystemLockState];
     [self refreshVisibilityAndAppearance];
 }
 
@@ -349,17 +423,38 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 }
 
 - (UIWindowScene *)mainWindowScene {
+    @try {
+        id sbApp = [UIApplication sharedApplication];
+        SEL wsmSel = NSSelectorFromString(@"windowSceneManager");
+        if ([sbApp respondsToSelector:wsmSel]) {
+            id wsm = ((id (*)(id, SEL))objc_msgSend)(sbApp, wsmSel);
+            SEL embSel = NSSelectorFromString(@"embeddedDisplayWindowScene");
+            if (wsm && [wsm respondsToSelector:embSel]) {
+                id emb = ((id (*)(id, SEL))objc_msgSend)(wsm, embSel);
+                if ([emb isKindOfClass:[UIWindowScene class]]) {
+                    return (UIWindowScene *)emb;
+                }
+            }
+        }
+    } @catch (NSException *e) {}
+
     UIWindowScene *fallback = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         UIWindowScene *ws = (UIWindowScene *)scene;
+        NSString *clsName = NSStringFromClass([ws class]);
+        if ([clsName containsString:@"SystemAperture"] || [clsName containsString:@"Banner"]) {
+            continue;
+        }
         if (ws.screen == [UIScreen mainScreen]) return ws;
         if (!fallback) fallback = ws;
     }
     return fallback;
 }
 
-- (void)setupWindow {
+- (void)ensureWindowSetup {
+    if (self.window) return;
+
     UIWindowScene *scene = [self mainWindowScene];
     CGRect bounds = [UIScreen mainScreen].bounds;
 
@@ -370,6 +465,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     win.windowLevel = 10000.0;
     win.backgroundColor = [UIColor clearColor];
     win.opaque = NO;
+    win.hidden = YES;
 
     VSOverlayViewController *vc = [[VSOverlayViewController alloc] init];
     win.rootViewController = vc;
@@ -418,23 +514,42 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     self.savedBallCenter = ball.center;
 }
 
+- (void)cleanupDrawModeViews {
+    [self.drawOverlay removeFromSuperview];
+    self.drawOverlay = nil;
+    self.drawBanner = nil;
+    self.drawPreviewBox = nil;
+    self.drawPan = nil;
+    self.drawTap = nil;
+}
+
 - (void)refreshVisibilityAndAppearance {
-    if (!self.window) return;
+    if (self.isRefreshingVisibility) return;
+    self.isRefreshingVisibility = YES;
 
-    if (!self.tweakEnabled || self.isDeviceLocked) {
-        [self dismissControlPanel];
-        [self exitDrawMode];
-        self.window.hidden = YES;
-        return;
+    @try {
+        if (!self.tweakEnabled || self.isDeviceLocked) {
+            [self dismissControlPanel];
+            [self cleanupDrawModeViews];
+            if (self.window) {
+                self.window.hidden = YES;
+            }
+            return;
+        }
+
+        [self ensureWindowSetup];
+        if (!self.window) return;
+
+        self.window.hidden = NO;
+
+        BOOL showEntry = (!self.hiddenForScreenshot && !self.drawOverlay);
+        self.floatingBall.hidden = !(showEntry && self.showFloatingBall);
+        self.edgeHandle.hidden   = !(showEntry && !self.showFloatingBall);
+
+        [self updateEntryStyle];
+    } @finally {
+        self.isRefreshingVisibility = NO;
     }
-
-    self.window.hidden = NO;
-
-    BOOL showEntry = (!self.hiddenForScreenshot && !self.drawOverlay);
-    self.floatingBall.hidden = !(showEntry && self.showFloatingBall);
-    self.edgeHandle.hidden   = !(showEntry && !self.showFloatingBall);
-
-    [self updateEntryStyle];
 }
 
 - (void)updateEntryStyle {
@@ -556,7 +671,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
 - (void)showControlPanel {
     [self dismissControlPanel];
-    [self exitDrawMode];
+    [self cleanupDrawModeViews];
     [self reloadPrefs];
 
     UIView *parent = self.rootVC.view;
@@ -589,7 +704,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     [card addSubview:stack];
 
     UILabel *title = [[UILabel alloc] init];
-    title.text = @"🛡️ VeilShot v3.0 · 零注入防反推";
+    title.text = @"🛡️ VeilShot v3.0.1 · 零注入防反推";
     title.textAlignment = NSTextAlignmentCenter;
     title.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
     title.textColor = [UIColor whiteColor];
@@ -747,12 +862,12 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
 - (void)actionClearAllMasks {
     [self dismissControlPanel];
-    [self exitDrawMode];
+    [self cleanupDrawModeViews];
     for (VSMaskItem *item in self.masks) {
         [item.view removeFromSuperview];
     }
     [self.masks removeAllObjects];
-    [self updateEntryStyle];
+    [self refreshVisibilityAndAppearance];
     [self triggerHaptic];
     [self showToast:@"已清空全部遮挡" duration:1.5];
 }
@@ -806,7 +921,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
 - (void)actionAutoOCR {
     [self dismissControlPanel];
-    [self exitDrawMode];
+    [self cleanupDrawModeViews];
     if (self.isBusyScanning) return;
     self.isBusyScanning = YES;
 
@@ -820,7 +935,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
         return;
     }
 
-    self.window.hidden = YES;
+    if (self.window) self.window.hidden = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIImage *shot = VSCaptureCurrentScreenImage();
         [self refreshVisibilityAndAppearance];
@@ -837,81 +952,114 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
-            @try {
-                NSMutableArray<VNRequest *> *requests = [NSMutableArray array];
+            BOOL visionReady = VSEnsureVisionFrameworkLoaded();
 
-                VNRecognizeTextRequest *textReq = nil;
-                if (rules.count > 0) {
-                    textReq = [[VNRecognizeTextRequest alloc] initWithCompletionHandler:nil];
-                    textReq.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-                    textReq.recognitionLanguages = @[@"zh-Hans", @"zh-Hant", @"en-US"];
-                    textReq.usesLanguageCorrection = YES;
-                    [requests addObject:textReq];
-                }
+            if (visionReady) {
+                @try {
+                    Class textReqCls = NSClassFromString(@"VNRecognizeTextRequest");
+                    Class faceReqCls = NSClassFromString(@"VNDetectFaceRectanglesRequest");
+                    Class handlerCls = NSClassFromString(@"VNImageRequestHandler");
 
-                VNDetectFaceRectanglesRequest *faceReq = nil;
-                if (wantFaces) {
-                    faceReq = [[VNDetectFaceRectanglesRequest alloc] initWithCompletionHandler:nil];
-                    [requests addObject:faceReq];
-                }
+                    NSMutableArray *requests = [NSMutableArray array];
+                    id textReq = nil;
+                    if (rules.count > 0 && textReqCls) {
+                        textReq = [[textReqCls alloc] init];
+                        ((void (*)(id, SEL, NSInteger))objc_msgSend)(textReq, NSSelectorFromString(@"setRecognitionLevel:"), 0);
+                        ((void (*)(id, SEL, id))objc_msgSend)(textReq, NSSelectorFromString(@"setRecognitionLanguages:"), @[@"zh-Hans", @"zh-Hant", @"en-US"]);
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(textReq, NSSelectorFromString(@"setUsesLanguageCorrection:"), YES);
+                        [requests addObject:textReq];
+                    }
 
-                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:cgImg options:@{}];
-                NSError *vnErr = nil;
-                [handler performRequests:requests error:&vnErr];
+                    id faceReq = nil;
+                    if (wantFaces && faceReqCls) {
+                        faceReq = [[faceReqCls alloc] init];
+                        [requests addObject:faceReq];
+                    }
 
-                if (textReq && textReq.results.count > 0) {
-                    for (VNRecognizedTextObservation *obs in textReq.results) {
-                        VNRecognizedText *cand = [obs topCandidates:1].firstObject;
-                        NSString *str = cand.string;
-                        if (str.length == 0) continue;
+                    if (handlerCls && requests.count > 0) {
+                        id handler = ((id (*)(id, SEL, CGImageRef, NSDictionary *))objc_msgSend)(
+                            [handlerCls alloc],
+                            NSSelectorFromString(@"initWithCGImage:options:"),
+                            cgImg,
+                            @{}
+                        );
+                        NSError *vnErr = nil;
+                        ((BOOL (*)(id, SEL, NSArray *, NSError **))objc_msgSend)(
+                            handler,
+                            NSSelectorFromString(@"performRequests:error:"),
+                            requests,
+                            &vnErr
+                        );
 
-                        for (VSRegRule *rule in rules) {
-                            NSArray<NSTextCheckingResult *> *matches = [rule.regex matchesInString:str options:0 range:NSMakeRange(0, str.length)];
-                            for (NSTextCheckingResult *m in matches) {
-                                if (m.range.location == NSNotFound || m.range.length == 0) continue;
-                                NSError *boxErr = nil;
-                                VNRectangleObservation *subBox = [cand boundingBoxForRange:m.range error:&boxErr];
-                                CGRect norm = subBox ? subBox.boundingBox : obs.boundingBox;
+                        SEL resultsSel = NSSelectorFromString(@"results");
+                        SEL bboxSel = NSSelectorFromString(@"boundingBox");
 
-                                CGRect rect = CGRectMake(
-                                    norm.origin.x * screenSize.width,
-                                    (1.0 - norm.origin.y - norm.size.height) * screenSize.height,
-                                    norm.size.width * screenSize.width,
-                                    norm.size.height * screenSize.height
-                                );
-                                rect = CGRectInset(rect, -5.0, -3.5);
-                                [found addObject:@{
-                                    @"rect": [NSValue valueWithCGRect:rect],
-                                    @"label": rule.maskLabel ?: @"隐私已遮挡"
-                                }];
+                        NSArray *textResults = textReq ? ((id (*)(id, SEL))objc_msgSend)(textReq, resultsSel) : nil;
+                        for (id obs in textResults) {
+                            NSArray *cands = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(obs, NSSelectorFromString(@"topCandidates:"), 1);
+                            id cand = cands.firstObject;
+                            if (!cand) continue;
+                            NSString *str = ((id (*)(id, SEL))objc_msgSend)(cand, NSSelectorFromString(@"string"));
+                            if (![str isKindOfClass:[NSString class]] || str.length == 0) continue;
+
+                            for (VSRegRule *rule in rules) {
+                                NSArray<NSTextCheckingResult *> *matches = [rule.regex matchesInString:str options:0 range:NSMakeRange(0, str.length)];
+                                for (NSTextCheckingResult *m in matches) {
+                                    if (m.range.location == NSNotFound || m.range.length == 0) continue;
+                                    NSError *boxErr = nil;
+                                    id subBox = ((id (*)(id, SEL, NSRange, NSError **))objc_msgSend)(
+                                        cand,
+                                        NSSelectorFromString(@"boundingBoxForRange:error:"),
+                                        m.range,
+                                        &boxErr
+                                    );
+                                    id boxTarget = subBox ?: obs;
+                                    CGRect norm = ((CGRect (*)(id, SEL))objc_msgSend)(boxTarget, bboxSel);
+
+                                    CGRect rect = CGRectMake(
+                                        norm.origin.x * screenSize.width,
+                                        (1.0 - norm.origin.y - norm.size.height) * screenSize.height,
+                                        norm.size.width * screenSize.width,
+                                        norm.size.height * screenSize.height
+                                    );
+                                    rect = CGRectInset(rect, -5.0, -3.5);
+                                    [found addObject:@{
+                                        @"rect": [NSValue valueWithCGRect:rect],
+                                        @"label": rule.maskLabel ?: @"隐私已遮挡"
+                                    }];
+                                }
                             }
                         }
-                    }
-                }
 
-                if (faceReq && faceReq.results.count > 0) {
-                    for (VNFaceObservation *face in faceReq.results) {
-                        CGRect norm = face.boundingBox;
-                        CGRect rect = CGRectMake(
-                            norm.origin.x * screenSize.width,
-                            (1.0 - norm.origin.y - norm.size.height) * screenSize.height,
-                            norm.size.width * screenSize.width,
-                            norm.size.height * screenSize.height
-                        );
-                        rect = CGRectInset(rect, -rect.size.width * 0.28, -rect.size.height * 0.32);
-                        [found addObject:@{
-                            @"rect": [NSValue valueWithCGRect:rect],
-                            @"label": @"头像已遮挡"
-                        }];
+                        NSArray *faceResults = faceReq ? ((id (*)(id, SEL))objc_msgSend)(faceReq, resultsSel) : nil;
+                        for (id face in faceResults) {
+                            CGRect norm = ((CGRect (*)(id, SEL))objc_msgSend)(face, bboxSel);
+                            CGRect rect = CGRectMake(
+                                norm.origin.x * screenSize.width,
+                                (1.0 - norm.origin.y - norm.size.height) * screenSize.height,
+                                norm.size.width * screenSize.width,
+                                norm.size.height * screenSize.height
+                            );
+                            rect = CGRectInset(rect, -rect.size.width * 0.28, -rect.size.height * 0.32);
+                            [found addObject:@{
+                                @"rect": [NSValue valueWithCGRect:rect],
+                                @"label": @"头像已遮挡"
+                            }];
+                        }
                     }
-                }
-            } @catch (NSException *e) {}
+                } @catch (NSException *e) {}
+            }
 
             CGImageRelease(cgImg);
 
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.isBusyScanning = NO;
                 [self clearAutoMasksOnly];
+
+                if (!visionReady) {
+                    [self showToast:@"当前系统环境无法加载 Vision 引擎，请使用「框选遮挡」" duration:2.6];
+                    return;
+                }
 
                 NSUInteger beforeCount = self.masks.count;
                 for (NSDictionary *entry in found) {
@@ -934,7 +1082,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
 - (void)actionEnterDrawMode {
     [self dismissControlPanel];
-    [self exitDrawMode];
+    [self cleanupDrawModeViews];
 
     UIView *parent = self.rootVC.view;
     if (!parent) return;
@@ -993,7 +1141,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     doneBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
     doneBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.56 blue:0.96 alpha:1.0];
     doneBtn.layer.cornerRadius = 14.0;
-    [doneBtn addTarget:self action:@selector(exitDrawMode) forControlEvents:UIControlEventTouchUpInside];
+    [doneBtn addTarget:self action:@selector(actionFinishDrawMode) forControlEvents:UIControlEventTouchUpInside];
 
     [banner addSubview:tip];
     [banner addSubview:undoBtn];
@@ -1006,13 +1154,8 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     [self refreshVisibilityAndAppearance];
 }
 
-- (void)exitDrawMode {
-    [self.drawOverlay removeFromSuperview];
-    self.drawOverlay = nil;
-    self.drawBanner = nil;
-    self.drawPreviewBox = nil;
-    self.drawPan = nil;
-    self.drawTap = nil;
+- (void)actionFinishDrawMode {
+    [self cleanupDrawModeViews];
     [self refreshVisibilityAndAppearance];
 }
 
@@ -1070,12 +1213,12 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
 - (void)actionExportCleanScreenshot {
     [self dismissControlPanel];
-    [self exitDrawMode];
+    [self cleanupDrawModeViews];
 
     NSArray<VSMaskItem *> *snapshotMasks = [self.masks copy];
     BOOL drawLabels = self.showMaskLabels;
 
-    self.window.hidden = YES;
+    if (self.window) self.window.hidden = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIImage *rawShot = VSCaptureCurrentScreenImage();
         [self refreshVisibilityAndAppearance];
@@ -1142,16 +1285,23 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
 @end
 
-@interface SpringBoard : UIApplication
-@end
+__attribute__((constructor))
+static void VSBootstrapSpringBoard(void) {
+    @autoreleasepool {
+        NSString *bid = [NSBundle mainBundle].bundleIdentifier;
+        if (![bid isEqualToString:@"com.apple.springboard"]) return;
 
-%hook SpringBoard
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [[VSOverlayManager sharedManager] start];
+            });
+        }];
 
-- (void)applicationDidFinishLaunching:(id)application {
-    %orig;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [[VSOverlayManager sharedManager] start];
-    });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [[VSOverlayManager sharedManager] start];
+        });
+    }
 }
-
-%end
