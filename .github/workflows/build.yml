@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-roothide:
     runs-on: macos-latest
@@ -36,3 +39,13 @@ jobs:
           name: VeilShot-roothide-deb
           path: packages/*.deb
           if-no-files-found: error
+
+      - name: Publish .deb to GitHub Release
+        env:
+            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 packages/*.deb --clobber
+          else
+            gh release create v1.0.0 packages/*.deb --title "VeilShot v1.0.0 (RootHide)" --notes "RootHide arm64e .deb build"
+          fi
