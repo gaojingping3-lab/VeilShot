@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>总开关与悬浮入口</string>
+			<string>总开关与悬浮入口（零注入系统级）</string>
 			<key>footerText</key>
-			<string>v3.0 仅在系统桌面 (SpringBoard) 运行，完全不注入任何第三方 App（RootHide App List 无需勾选任何软件，屏蔽越狱的 App 也可正常使用）。</string>
+			<string>v3.0.1 仅运行于系统桌面（SpringBoard），零第三方 App 注入且零 Hook，内置防循环注销熔断保护，屏蔽越狱的 App 均可直接使用。关闭悬浮球时右侧保留极细透明触发条。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -22,7 +22,9 @@
 			<key>key</key>
 			<string>enabled</string>
 			<key>label</key>
-			<string>启用 VeilShot 隐私模式</string>
+			<string>启用 VeilShot 隐私遮挡</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -34,7 +36,9 @@
 			<key>key</key>
 			<string>showFloatingBall</string>
 			<key>label</key>
-			<string>显示圆形悬浮球（关则改侧边条）</string>
+			<string>显示可拖动悬浮球</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -46,15 +50,18 @@
 			<key>key</key>
 			<string>showMaskLabels</string>
 			<key>label</key>
-			<string>遮挡块显示防反推占位字</string>
+			<string>遮挡块显示脱敏提示字</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
+
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>离线 OCR 自动脱敏项目（全 App 通用）</string>
+			<string>一键 OCR 自动脱敏规则（本地离线识别）</string>
 			<key>footerText</key>
-			<string>调用本机苹果 Vision 神经引擎离线识别当前画面，微信、银行、网页与屏蔽越狱软件均有效，100% 不透明实色遮挡不可反推。</string>
+			<string>点击悬浮球里的「一键 OCR 智能脱敏」时按需加载系统 Apple Vision 本地离线识别当前画面（零联网），自动在敏感文字和人像头像上覆盖 100% 不透明防反推色块。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -66,7 +73,9 @@
 			<key>key</key>
 			<string>maskPhone</string>
 			<key>label</key>
-			<string>隐藏手机号与电话</string>
+			<string>自动遮挡手机号 / 电话</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -78,7 +87,9 @@
 			<key>key</key>
 			<string>maskAmount</string>
 			<key>label</key>
-			<string>隐藏金额与价格</string>
+			<string>自动遮挡金额与价格</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -90,7 +101,9 @@
 			<key>key</key>
 			<string>maskIdOrder</string>
 			<key>label</key>
-			<string>隐藏身份证 / 银行卡 / 长单号</string>
+			<string>自动遮挡身份证 / 银行卡 / 单号</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -102,7 +115,9 @@
 			<key>key</key>
 			<string>maskEmailIP</string>
 			<key>label</key>
-			<string>隐藏邮箱 / IP / 微信号</string>
+			<string>自动遮挡邮箱 / IP / 微信号</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -114,7 +129,9 @@
 			<key>key</key>
 			<string>maskAddress</string>
 			<key>label</key>
-			<string>隐藏中文收货地址</string>
+			<string>自动遮挡中文收货地址</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -126,19 +143,24 @@
 			<key>key</key>
 			<string>maskAvatars</string>
 			<key>label</key>
-			<string>识别并遮挡人脸头像</string>
+			<string>自动遮挡人像头像</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
+
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>自定义隐藏词</string>
+			<string>自定义敏感词</string>
 			<key>footerText</key>
-			<string>输入想全局隐藏的真名、微信号或任意文字，多个词用逗号分隔。输入完毕返回即自动生效。</string>
+			<string>输入想自动遮挡的真名、昵称、微信号或公司名，多个词用逗号分隔。修改后立即生效，无需注销。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string></string>
 			<key>defaults</key>
 			<string>com.veilshot.privacy.prefs</string>
 			<key>key</key>
@@ -146,23 +168,26 @@
 			<key>label</key>
 			<string>关键词</string>
 			<key>placeholder</key>
-			<string>如：张三, wxid_123, 银行名</string>
+			<string>张三, wxid_xxx, 公司名</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
+
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>其他</string>
 			<key>footerText</key>
-			<string>VeilShot v3.0.0 (RootHide · 零 App 注入版) · 修改设置实时生效，无需注销。</string>
+			<string>VeilShot v3.0.1 (RootHide · 零注入防循环注销安全版) · 设置修改实时生效，无需注销。</string>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>resetDefaults</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>恢复全部默认设置</string>
+			<key>action</key>
+			<string>resetDefaults</string>
 		</dict>
 	</array>
 	<key>title</key>
