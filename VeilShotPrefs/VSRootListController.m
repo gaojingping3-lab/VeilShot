@@ -1,30 +1,21 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
 
 static CFStringRef const kVSPrefsDomain = CFSTR("com.veilshot.privacy.prefs");
 static CFStringRef const kVSPrefsNotify = CFSTR("com.veilshot.privacy.prefs/ReloadPrefs");
 
-@interface PSSpecifier : NSObject
-- (id)propertyForKey:(NSString *)key;
-@end
-
-@interface PSListController : UIViewController
-- (NSArray *)specifiers;
-- (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
-- (void)reloadSpecifiers;
-@end
-
 @interface VSRootListController : PSListController
-@property (nonatomic, strong) NSArray *vsSpecifiers;
 @end
 
 @implementation VSRootListController
 
 - (NSArray *)specifiers {
-    if (!self.vsSpecifiers) {
-        self.vsSpecifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (!_specifiers) {
+        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
-    return self.vsSpecifiers;
+    return _specifiers;
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -65,7 +56,7 @@ static CFStringRef const kVSPrefsNotify = CFSTR("com.veilshot.privacy.prefs/Relo
                                          NULL,
                                          NULL,
                                          true);
-    self.vsSpecifiers = nil;
+    _specifiers = nil;
     [self reloadSpecifiers];
 }
 
