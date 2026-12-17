@@ -73,6 +73,7 @@ static BOOL VSCrashGuardShouldAbortStartup(void) {
 
 @implementation VSRegRule
 @end
+#import "VSSmartRedactor.h"
 
 static NSArray<VSRegRule *> *VSBuiltInRules(void) {
     static NSArray<VSRegRule *> *rules = nil;
@@ -95,8 +96,9 @@ static NSArray<VSRegRule *> *VSBuiltInRules(void) {
             @[@"maskEmailIP", @"[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}",    @"邮箱已遮挡"],
             @[@"maskEmailIP", @"\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{1,5})?\\b",         @"IP已遮挡"],
             @[@"maskEmailIP", @"(?i)wxid_[A-Za-z0-9_\\-]{4,24}",                         @"微信号已遮挡"],
-            @[@"maskAddress", @"[\\u4e00-\\u9fa5]{2,8}(?:省|市|自治区|区|县)[\\u4e00-\\u9fa5A-Za-z0-9\\-]{2,28}(?:路|街|道|巷|弄|号|栋|幢|单元|室|楼|小区|花园|广场|大厦|村|镇|乡)[\\u4e00-\\u9fa5A-Za-z0-9\\-]{0,12}", @"地址已遮挡"],
-            @[@"maskAddress", @"[\\u4e00-\\u9fa5]{2,12}(?:路|街|道|巷|小区|大厦|花园|广场)\\s*\\d{1,5}(?:号|栋|幢|单元|室|楼)?", @"地址已遮挡"]
+            @[@"maskAddress", @"[\\u4e00-\\u9fa5]{2,8}(?:省|自治区|特别行政区|市)[\\s\\u4e00-\\u9fa5A-Za-z0-9\\-·#（）()]{1,48}(?:市|区|县|旗|镇|乡|街道|村|社区|路|街|道|巷|弄|号|栋|幢|单元|室|楼|小区|花园|广场|大厦|园区|店|组|队)[\\s\\u4e00-\\u9fa5A-Za-z0-9\\-·#（）()]{0,28}", @"地址已遮挡"],
+            @[@"maskAddress", @"[\\u4e00-\\u9fa5]{2,8}(?:市|区|县|旗)[\\s\\u4e00-\\u9fa5A-Za-z0-9\\-·#（）()]{1,42}(?:镇|乡|街道|村|社区|路|街|道|巷|弄|号|栋|幢|单元|室|楼|小区|花园|广场|大厦|园区|店|组|队)[\\s\\u4e00-\\u9fa5A-Za-z0-9\\-·#（）()]{0,24}", @"地址已遮挡"],
+            @[@"maskAddress", @"[\\u4e00-\\u9fa5]{1,14}(?:路|街|道|巷|弄|镇|乡|村|街道|小区|大厦|花园|广场|公寓|工业园)[\\s\\u4e00-\\u9fa5A-Za-z0-9\\-]{0,18}\\d{1,5}\\s*(?:号|栋|幢|单元|室|楼|层|座|弄)?", @"地址已遮挡"]
         ];
         NSMutableArray<VSRegRule *> *arr = [NSMutableArray arrayWithCapacity:defs.count];
         for (NSArray<NSString *> *item in defs) {
@@ -496,10 +498,9 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     [vc.view addSubview:ball];
 
     UIButton *handle = [UIButton buttonWithType:UIButtonTypeCustom];
-    handle.frame = CGRectMake(bounds.size.width - 12.0, bounds.size.height * 0.42, 12.0, 58.0);
-    handle.backgroundColor = [UIColor colorWithRed:0.16 green:0.55 blue:0.95 alpha:0.60];
-    handle.layer.cornerRadius = 6.0;
-    handle.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner;
+    handle.frame = CGRectMake(bounds.size.width - 14.0, bounds.size.height * 0.36, 14.0, 96.0);
+    handle.backgroundColor = [UIColor clearColor];
+    handle.opaque = NO;
     [handle addTarget:self action:@selector(handleTriggerTap) forControlEvents:UIControlEventTouchUpInside];
 
     UIPanGestureRecognizer *handlePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleEdgePan:)];
@@ -557,12 +558,11 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     if (hasMasks) {
         [self.floatingBall setTitle:@"🔒" forState:UIControlStateNormal];
         self.floatingBall.backgroundColor = [UIColor colorWithRed:0.12 green:0.52 blue:0.92 alpha:0.92];
-        self.edgeHandle.backgroundColor   = [UIColor colorWithRed:0.15 green:0.75 blue:0.45 alpha:0.85];
     } else {
         [self.floatingBall setTitle:@"🛡️" forState:UIControlStateNormal];
         self.floatingBall.backgroundColor = [UIColor colorWithRed:0.10 green:0.13 blue:0.18 alpha:0.86];
-        self.edgeHandle.backgroundColor   = [UIColor colorWithRed:0.16 green:0.55 blue:0.95 alpha:0.60];
     }
+    self.edgeHandle.backgroundColor = [UIColor clearColor];
 }
 
 - (void)triggerHaptic {
@@ -639,6 +639,12 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     if (!parent) return;
     CGPoint delta = [pan translationInView:parent];
     if (pan.state == UIGestureRecognizerStateChanged) {
+        if (delta.x < -16.0) {
+            pan.enabled = NO;
+            pan.enabled = YES;
+            [self handleTriggerTap];
+            return;
+        }
         CGPoint c = self.edgeHandle.center;
         c.y = MAX(90.0, MIN(parent.bounds.size.height - 100.0, c.y + delta.y));
         self.edgeHandle.center = c;
@@ -801,10 +807,10 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     box.layer.borderColor = [UIColor colorWithRed:0.26 green:0.32 blue:0.42 alpha:1.0].CGColor;
     box.clipsToBounds = YES;
 
-    if (labelText.length > 0 && rect.size.width >= 36.0 && rect.size.height >= 16.0) {
+    if (labelText.length > 0 && rect.size.width >= 32.0 && rect.size.height >= 16.0) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectInset(box.bounds, 4.0, 1.0)];
         lbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        lbl.text = labelText;
+        lbl.text = (rect.size.width < 64.0 && [labelText isEqualToString:@"头像已遮挡"]) ? @"头像" : labelText;
         lbl.textAlignment = NSTextAlignmentCenter;
         lbl.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
         CGFloat fontSize = MIN(13.0, MAX(9.0, rect.size.height * 0.52));
@@ -823,15 +829,24 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     if (CGRectIsNull(clamped) || clamped.size.width < 10.0 || clamped.size.height < 10.0) return;
 
     if (isAuto) {
+        NSMutableArray<VSMaskItem *> *toReplace = [NSMutableArray array];
         for (VSMaskItem *existing in self.masks) {
             CGRect inter = CGRectIntersection(existing.rect, clamped);
             if (!CGRectIsNull(inter)) {
                 CGFloat interArea = inter.size.width * inter.size.height;
                 CGFloat newArea = clamped.size.width * clamped.size.height;
-                if (newArea > 0 && (interArea / newArea) > 0.72) {
+                CGFloat oldArea = existing.rect.size.width * existing.rect.size.height;
+                if (newArea > 0 && (interArea / newArea) > 0.70) {
                     return;
                 }
+                if (existing.isAuto && oldArea > 0 && newArea > oldArea && (interArea / oldArea) > 0.70) {
+                    [toReplace addObject:existing];
+                }
             }
+        }
+        for (VSMaskItem *oldItem in toReplace) {
+            [oldItem.view removeFromSuperview];
+            [self.masks removeObject:oldItem];
         }
     }
 
@@ -928,6 +943,8 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     [self reloadPrefs];
     NSArray<VSRegRule *> *rules = [self activeTextRules];
     BOOL wantFaces = self.maskAvatars;
+    BOOL wantPhone = self.maskPhone;
+    BOOL wantAddress = self.maskAddress;
 
     if (rules.count == 0 && !wantFaces) {
         self.isBusyScanning = NO;
@@ -995,41 +1012,8 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
                         SEL bboxSel = NSSelectorFromString(@"boundingBox");
 
                         NSArray *textResults = textReq ? ((id (*)(id, SEL))objc_msgSend)(textReq, resultsSel) : nil;
-                        for (id obs in textResults) {
-                            NSArray *cands = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(obs, NSSelectorFromString(@"topCandidates:"), 1);
-                            id cand = cands.firstObject;
-                            if (!cand) continue;
-                            NSString *str = ((id (*)(id, SEL))objc_msgSend)(cand, NSSelectorFromString(@"string"));
-                            if (![str isKindOfClass:[NSString class]] || str.length == 0) continue;
-
-                            for (VSRegRule *rule in rules) {
-                                NSArray<NSTextCheckingResult *> *matches = [rule.regex matchesInString:str options:0 range:NSMakeRange(0, str.length)];
-                                for (NSTextCheckingResult *m in matches) {
-                                    if (m.range.location == NSNotFound || m.range.length == 0) continue;
-                                    NSError *boxErr = nil;
-                                    id subBox = ((id (*)(id, SEL, NSRange, NSError **))objc_msgSend)(
-                                        cand,
-                                        NSSelectorFromString(@"boundingBoxForRange:error:"),
-                                        m.range,
-                                        &boxErr
-                                    );
-                                    id boxTarget = subBox ?: obs;
-                                    CGRect norm = ((CGRect (*)(id, SEL))objc_msgSend)(boxTarget, bboxSel);
-
-                                    CGRect rect = CGRectMake(
-                                        norm.origin.x * screenSize.width,
-                                        (1.0 - norm.origin.y - norm.size.height) * screenSize.height,
-                                        norm.size.width * screenSize.width,
-                                        norm.size.height * screenSize.height
-                                    );
-                                    rect = CGRectInset(rect, -5.0, -3.5);
-                                    [found addObject:@{
-                                        @"rect": [NSValue valueWithCGRect:rect],
-                                        @"label": rule.maskLabel ?: @"隐私已遮挡"
-                                    }];
-                                }
-                            }
-                        }
+                        NSArray<NSDictionary *> *textMasks = VSAnalyzeOCRTextResults(textResults, rules, screenSize, wantPhone, wantAddress);
+                        [found addObjectsFromArray:textMasks];
 
                         NSArray *faceResults = faceReq ? ((id (*)(id, SEL))objc_msgSend)(faceReq, resultsSel) : nil;
                         for (id face in faceResults) {
@@ -1050,6 +1034,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
                 } @catch (NSException *e) {}
             }
 
+            if (wantFaces) { @try { NSArray<NSDictionary *> *chatAvatars = VSDetectChatAvatarsInImage(cgImg, screenSize); [found addObjectsFromArray:chatAvatars]; } @catch (NSException *e) {} }
             CGImageRelease(cgImg);
 
             dispatch_async(dispatch_get_main_queue(), ^{
