@@ -1,6 +1,6 @@
 Package: com.veilshot.privacy
 Name: VeilShot
-Version: 3.0.1
+Version: 3.0.2
 Architecture: iphoneos-arm64e
 Description: Zero-app-injection SpringBoard privacy overlay with lazy offline Vision OCR, freehand drag-to-mask, clean screenshot export, and built-in respring-loop guard (RootHide).
 Maintainer: VeilShot
