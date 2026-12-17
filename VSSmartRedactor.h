@@ -10,9 +10,9 @@
 #import <string.h>
 
 // ============================================================================
-// Pure-C CoreGraphics Universal Chat Avatar Detector (v3.0.3)
-// Supports square/rounded (WeChat) & circular/white-bg (QQ) avatars in Light
-// and Dark mode while rejecting AssistiveTouch, scroll buttons & flat icons.
+// Pure-C CoreGraphics Universal Chat Avatar Detector (v3.0.4)
+// Supports high-contrast, smooth sky/minimalist, ultra-pale pastel anime, and
+// circular white-bg QQ/WeChat avatars while isolating edge-docked AssistiveTouch.
 // ============================================================================
 
 static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGSize screenSize) {
@@ -56,7 +56,6 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
         return @[];
     }
 
-    // Estimate chat background color via 256-bin median histogram on outer margins
     int histR[256] = {0}, histG[256] = {0}, histB[256] = {0};
     int bgCount = 0;
     for (int y = yStart; y < yEnd; y++) {
@@ -124,7 +123,7 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
                 if (ez > me) me = ez;
             }
             edge[pIdx] = (uint8_t)(me > 255 ? 255 : me);
-            act[pIdx]  = (md > 12 || me > 14) ? 1 : 0;
+            act[pIdx]  = (md > 10 || me > 12) ? 1 : 0;
         }
     }
 
@@ -136,7 +135,6 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
     uint8_t *rowAct = (uint8_t *)calloc((size_t)rowLen, 1);
 
     for (int side = 0; side < 2; side++) {
-        // Strict avatar lane avoids merging adjacent chat bubbles/photos into segment height
         int lane0 = (side == 0) ? 8 : (dw - 48);
         int lane1 = (side == 0) ? 48 : (dw - 8);
         int ext0  = (side == 0) ? 4 : (dw - 68);
@@ -146,6 +144,13 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
 
         for (int r = 0; r < rowLen; r++) {
             int y = yStart + r;
+            BOOL edgeDocked = (side == 0)
+                ? (diff[(size_t)y * (size_t)dw + 3] > 12 && diff[(size_t)y * (size_t)dw + 4] > 12)
+                : (diff[(size_t)y * (size_t)dw + (size_t)(dw - 4)] > 12 && diff[(size_t)y * (size_t)dw + (size_t)(dw - 5)] > 12);
+            if (edgeDocked) {
+                rowAct[r] = 0;
+                continue;
+            }
             int cnt = 0;
             for (int x = lane0; x < lane1; x++) {
                 cnt += act[(size_t)y * (size_t)dw + (size_t)x];
@@ -153,17 +158,22 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
             rowAct[r] = (cnt >= 6) ? 1 : 0;
         }
 
-        // Bridge up to 3 inactive rows (handles white bands cutting across circular avatars)
+        // Safe vertical gap bridging: bridge <= 2 rows ONLY if combined span stays <= 46px
         for (int r = 0; r < rowLen; ) {
             if (rowAct[r]) {
-                int j = r + 1;
-                while (j < rowLen && !rowAct[j] && (j - r) <= 4) {
-                    j++;
+                int s0 = r;
+                while (r < rowLen && rowAct[r]) r++;
+                int s1 = r;
+                int g = s1;
+                while (g < rowLen && !rowAct[g] && (g - s1) <= 2) g++;
+                if (g < rowLen && rowAct[g] && (g - s1) <= 2) {
+                    int t1 = g;
+                    while (t1 < rowLen && rowAct[t1]) t1++;
+                    if ((t1 - s0) <= 46) {
+                        for (int k = s1; k < g; k++) rowAct[k] = 1;
+                        r = s0;
+                    }
                 }
-                if (j < rowLen && rowAct[j] && (j - r) <= 4) {
-                    for (int k = r; k < j; k++) rowAct[k] = 1;
-                }
-                r = j;
             } else {
                 r++;
             }
@@ -179,7 +189,7 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
             } else if (!val && inSeg) {
                 inSeg = NO;
                 int segH = r - segStart;
-                if (segH < 24 || segH > 68) continue;
+                if (segH < 26 || segH > 64) continue;
 
                 int sy0 = yStart + segStart;
                 int sy1 = yStart + r;
@@ -236,9 +246,8 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
                 int ax1 = ext0 + bx1 + 1;
                 int outerDist = (side == 0) ? ax0 : (dw - ax1);
                 double aspect = (double)bw / (double)segH;
-                if (outerDist < 5 || outerDist > 24 || bw < 28 || bw > 66 || aspect < 0.72 || aspect > 1.55) continue;
+                if (outerDist < 6 || outerDist > 24 || bw < 28 || bw > 64 || aspect < 0.72 || aspect > 1.50) continue;
 
-                // Inner 3px gutter check (rejects cards, banners, wide switches)
                 int gx0 = (side == 0) ? (ax1 + 1) : (ax0 - 4);
                 int gx1 = (side == 0) ? (ax1 + 4) : (ax0 - 1);
                 if (gx0 < 0) gx0 = 0;
@@ -251,13 +260,13 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
                             total++;
                         }
                     }
-                    if (total > 0 && ((double)busy / (double)total) > 0.42) continue;
+                    if (total > 0 && ((double)busy / (double)total) > 0.40) continue;
                 }
 
-                // Interior texture & contrast metrics (rejects AssistiveTouch & flat UI buttons)
                 double sumR = 0, sumG = 0, sumB = 0;
                 double sumR2 = 0, sumG2 = 0, sumB2 = 0;
-                int boxPx = 0, fill12Cnt = 0, edgeCnt = 0;
+                double satSum = 0;
+                int boxPx = 0, fill10Cnt = 0, edge8Cnt = 0;
                 double gradSum = 0;
                 int gradCnt = 0;
 
@@ -268,8 +277,11 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
                         double rVal = buf[idx], gVal = buf[idx + 1], bVal = buf[idx + 2];
                         sumR += rVal; sumG += gVal; sumB += bVal;
                         sumR2 += rVal * rVal; sumG2 += gVal * gVal; sumB2 += bVal * bVal;
-                        if (diff[pIdx] > 12) fill12Cnt++;
-                        if (edge[pIdx] > 14) edgeCnt++;
+                        double mx = fmax(rVal, fmax(gVal, bVal));
+                        double mn = fmin(rVal, fmin(gVal, bVal));
+                        satSum += (mx - mn);
+                        if (diff[pIdx] > 10) fill10Cnt++;
+                        if (edge[pIdx] > 8)  edge8Cnt++;
                         boxPx++;
 
                         if (x + 1 < ax1) {
@@ -286,16 +298,18 @@ static NSArray<NSDictionary *> *VSDetectChatAvatarsInImage(CGImageRef cgImg, CGS
                 }
                 if (boxPx == 0) continue;
 
-                double fill12 = (double)fill12Cnt / (double)boxPx;
-                double edgeD  = (double)edgeCnt / (double)boxPx;
+                double fill10 = (double)fill10Cnt / (double)boxPx;
+                double edgeD8 = (double)edge8Cnt / (double)boxPx;
                 double varR = fmax(0.0, (sumR2 / boxPx) - (sumR / boxPx) * (sumR / boxPx));
                 double varG = fmax(0.0, (sumG2 / boxPx) - (sumG / boxPx) * (sumG / boxPx));
                 double varB = fmax(0.0, (sumB2 / boxPx) - (sumB / boxPx) * (sumB / boxPx));
                 double stdRGB = (sqrt(varR) + sqrt(varG) + sqrt(varB)) / 3.0;
+                double sat = satSum / (double)boxPx;
                 double grad = (gradCnt > 0) ? (gradSum / (double)gradCnt) : 0.0;
 
-                if (fill12 >= 0.40 && edgeD >= 0.28 && stdRGB >= 24.0 && grad >= 9.5) {
-                    // Normalize white-clipped circular avatar bounds to a clean square
+                if (bw < 31 && segH < 31 && sat < 3.0) continue;
+
+                if (fill10 >= 0.38 && edgeD8 >= 0.33 && stdRGB >= 12.0 && grad >= 4.5) {
                     double sideLen = (double)(bw > segH ? bw : segH);
                     double cxMid = (ax0 + ax1) * 0.5;
                     double cyMid = (sy0 + sy1) * 0.5;
@@ -371,6 +385,15 @@ static BOOL VSIsGenericNavTitle(NSString *s) {
     return [navStop containsObject:trimmed];
 }
 
+static BOOL VSIsRoleBadgeOnly(NSString *s) {
+    static NSSet<NSString *> *badges = nil;
+    static dispatch_once_t onceB;
+    dispatch_once(&onceB, ^{
+        badges = [NSSet setWithArray:@[@"群主", @"管理员", @"管理", @"房主", @"楼主", @"作者", @"机器人", @"官方"]];
+    });
+    return [badges containsObject:s];
+}
+
 static CGRect VSVisionRectToScreen(CGRect norm, CGSize screenSize) {
     return CGRectMake(
         norm.origin.x * screenSize.width,
@@ -414,7 +437,6 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
     }
     if (tokens.count == 0) return @[];
 
-    // Sort top-to-bottom
     [tokens sortUsingComparator:^NSComparisonResult(VSOCRToken *a, VSOCRToken *b) {
         CGFloat ya = CGRectGetMidY(a.rect);
         CGFloat yb = CGRectGetMidY(b.rect);
@@ -423,7 +445,6 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
         return (a.rect.origin.x < b.rect.origin.x) ? NSOrderedAscending : NSOrderedDescending;
     }];
 
-    // Group into visual rows
     NSMutableArray<NSMutableArray<VSOCRToken *> *> *rows = [NSMutableArray array];
     for (VSOCRToken *tok in tokens) {
         BOOL placed = NO;
@@ -443,7 +464,6 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
         }
     }
 
-    // Sort each row left-to-right and compute row metadata
     NSMutableArray<NSString *> *rowTexts = [NSMutableArray arrayWithCapacity:rows.count];
     NSMutableArray<NSValue *>  *rowRects = [NSMutableArray arrayWithCapacity:rows.count];
     NSMutableArray<NSNumber *> *rowHasAddr = [NSMutableArray arrayWithCapacity:rows.count];
@@ -488,7 +508,6 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
         NSArray<VSOCRToken *> *row = rows[rIdx];
         NSString *merged = rowTexts[rIdx];
 
-        // 1. Per-token matching (phones, amounts, IDs, emails, keywords, single-token addresses)
         for (NSUInteger tIdx = 0; tIdx < row.count; tIdx++) {
             VSOCRToken *tok = row[tIdx];
             for (VSRegRule *rule in rules) {
@@ -515,7 +534,6 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
                         rowHasAddr[rIdx] = @YES;
                     }
 
-                    // If a phone number matched, also mask adjacent 2-4 char Chinese recipient name on the same row
                     if (maskPhone && [rule.prefKey isEqualToString:@"maskPhone"]) {
                         if (m.range.location >= 2) {
                             NSString *prefix = [[tok.text substringToIndex:m.range.location] stringByTrimmingCharactersInSet:trimPunct];
@@ -541,7 +559,6 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
             }
         }
 
-        // 2. Merged-row matching for Chinese addresses split across multiple OCR boxes
         if (maskAddress && row.count >= 1) {
             for (VSRegRule *rule in rules) {
                 if (![rule.prefKey isEqualToString:@"maskAddress"]) continue;
@@ -576,7 +593,6 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
         }
     }
 
-    // 3. Wrapped Chinese address continuation lines
     if (maskAddress && rows.count >= 2) {
         for (NSUInteger i = 0; i < rows.count; i++) {
             if (![rowHasAddr[i] boolValue]) continue;
@@ -610,7 +626,7 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
         }
     }
 
-    // 4. Avatar-adjacent group member nicknames (top-edge aligned beside each chat avatar)
+    NSMutableSet<NSString *> *detectedNicknames = [NSMutableSet set];
     if (maskChatNicknames && chatAvatars.count > 0) {
         for (NSDictionary *av in chatAvatars) {
             NSValue *rawVal = av[@"rawRect"] ?: av[@"rect"];
@@ -634,10 +650,11 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
                 CGFloat rMidY = CGRectGetMidY(rRect);
                 CGFloat rMaxY = CGRectGetMaxY(rRect);
                 if (rRect.size.height > avH * 0.62) continue;
-                if (rMidY < avMinY - avH * 0.18 || rMidY > avMinY + avH * 0.38) continue;
+                if (rMidY < avMinY - avH * 0.20 || rMidY > avMinY + avH * 0.38) continue;
                 if (rMaxY > avMinY + avH * 0.50) continue;
 
                 CGRect nickUnion = CGRectNull;
+                NSMutableArray<NSString *> *nickParts = [NSMutableArray array];
                 if (side == 0) {
                     CGFloat prevMaxX = avMaxX;
                     BOOL started = NO;
@@ -650,11 +667,13 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
                                 nickUnion = tok.rect;
                                 prevMaxX = tMaxX;
                                 started = YES;
+                                [nickParts addObject:tok.text];
                             }
                         } else {
                             if ((tMinX - prevMaxX) <= avH * 1.15 && tMaxX <= screenSize.width * 0.86) {
                                 nickUnion = CGRectUnion(nickUnion, tok.rect);
                                 prevMaxX = tMaxX;
+                                [nickParts addObject:tok.text];
                             } else {
                                 break;
                             }
@@ -673,11 +692,13 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
                                 nickUnion = tok.rect;
                                 prevMinX = tMinX;
                                 started = YES;
+                                [nickParts insertObject:tok.text atIndex:0];
                             }
                         } else {
                             if ((prevMinX - tMaxX) <= avH * 1.15 && tMinX >= screenSize.width * 0.14) {
                                 nickUnion = CGRectUnion(nickUnion, tok.rect);
                                 prevMinX = tMinX;
+                                [nickParts insertObject:tok.text atIndex:0];
                             } else {
                                 break;
                             }
@@ -699,13 +720,40 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
                         @"rect": [NSValue valueWithCGRect:padded],
                         @"label": @"昵称已遮挡"
                     }];
+
+                    for (NSString *part in nickParts) {
+                        NSString *cleanPart = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                        if (cleanPart.length >= 2 && !VSIsRoleBadgeOnly(cleanPart)) {
+                            [detectedNicknames addObject:cleanPart];
+                        }
+                    }
                     break;
+                }
+            }
+        }
+
+        if (detectedNicknames.count > 0) {
+            for (VSOCRToken *tok in tokens) {
+                for (NSString *nick in detectedNicknames) {
+                    NSString *p1 = [nick stringByAppendingString:@"："];
+                    NSString *p2 = [nick stringByAppendingString:@":"];
+                    if ([tok.text hasPrefix:p1] || [tok.text hasPrefix:p2]) {
+                        NSError *qErr = nil;
+                        id qBox = ((id (*)(id, SEL, NSRange, NSError **))objc_msgSend)(tok.cand, rangeBoxSel, NSMakeRange(0, nick.length), &qErr);
+                        if (qBox) {
+                            CGRect qr = CGRectInset(VSVisionRectToScreen(((CGRect (*)(id, SEL))objc_msgSend)(qBox, bboxSel), screenSize), -4.0, -3.0);
+                            [found addObject:@{
+                                @"rect": [NSValue valueWithCGRect:qr],
+                                @"label": @"昵称已遮挡"
+                            }];
+                        }
+                        break;
+                    }
                 }
             }
         }
     }
 
-    // 5. Top chat navigation bar title (group name / contact remark)
     if (maskChatTitle && chatAvatars.count > 0) {
         CGFloat minAvatarY = screenSize.height;
         for (NSDictionary *av in chatAvatars) {
@@ -718,7 +766,7 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
 
         CGFloat navMinY = screenSize.height * 0.046;
         CGFloat navMidMin = screenSize.height * 0.052;
-        CGFloat navMidMax = screenSize.height * 0.105;
+        CGFloat navMidMax = screenSize.height * 0.098;
 
         for (NSUInteger rIdx = 0; rIdx < rows.count; rIdx++) {
             NSArray<VSOCRToken *> *row = rows[rIdx];
@@ -726,7 +774,7 @@ static NSArray<NSDictionary *> *VSAnalyzeOCRTextResults(
             CGFloat rMidY = CGRectGetMidY(rRect);
             if (CGRectGetMinY(rRect) < navMinY) continue;
             if (rMidY < navMidMin || rMidY > navMidMax) continue;
-            if (CGRectGetMaxY(rRect) >= minAvatarY - 10.0) continue;
+            if (rMidY >= minAvatarY) continue;
 
             CGRect titleUnion = CGRectNull;
             NSMutableString *titleText = [NSMutableString string];
