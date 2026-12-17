@@ -10,7 +10,7 @@
 			<key>label</key>
 			<string>总开关与悬浮入口（零注入系统级）</string>
 			<key>footerText</key>
-			<string>v3.0.2 仅运行于系统桌面（SpringBoard），零第三方 App 注入且零 Hook，内置防循环注销熔断保护，屏蔽越狱的 App 均可直接使用。关闭悬浮球后屏幕完全无可见蓝条，可在屏幕右侧边缘中段轻点或向左轻划呼出面板。</string>
+			<string>v3.0.3 仅运行于系统桌面（SpringBoard），零第三方 App 注入且零 Hook，内置防循环注销熔断保护，屏蔽越狱的 App 均可直接使用。关闭悬浮球后屏幕完全无可见蓝条，可在屏幕右侧边缘中段轻点或向左轻划呼出面板。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -61,7 +61,7 @@
 			<key>label</key>
 			<string>一键 OCR 自动脱敏规则（本地离线识别）</string>
 			<key>footerText</key>
-			<string>点击悬浮球里的「一键 OCR 智能脱敏」时按需加载系统 Apple Vision 本地离线识别当前画面（零联网），自动在敏感文字和人像头像上覆盖 100% 不透明防反推色块。</string>
+			<string>点击悬浮球里的「一键 OCR 智能脱敏」时按需加载系统 Apple Vision 本地离线识别当前画面（零联网），自动遮挡敏感文字、微信/QQ 方形与圆形白底头像、头像旁群昵称及顶部聊天标题。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -143,7 +143,35 @@
 			<key>key</key>
 			<string>maskAvatars</string>
 			<key>label</key>
-			<string>自动遮挡聊天头像（含动漫/卡通/人像）</string>
+			<string>自动遮挡聊天头像（微信/QQ 方形与圆形）</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.veilshot.privacy.prefs</string>
+			<key>key</key>
+			<string>maskChatNicknames</string>
+			<key>label</key>
+			<string>自动遮挡头像旁群昵称</string>
+			<key>PostNotification</key>
+			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.veilshot.privacy.prefs</string>
+			<key>key</key>
+			<string>maskChatTitle</string>
+			<key>label</key>
+			<string>自动遮挡顶部聊天标题（群名/备注）</string>
 			<key>PostNotification</key>
 			<string>com.veilshot.privacy.prefs/ReloadPrefs</string>
 		</dict>
@@ -179,7 +207,7 @@
 			<key>label</key>
 			<string>其他</string>
 			<key>footerText</key>
-			<string>VeilShot v3.0.2 (RootHide · 零注入防循环注销安全版) · 设置修改实时生效，无需注销。</string>
+			<string>VeilShot v3.0.3 (RootHide · 零注入防循环注销安全版) · 设置修改实时生效，无需注销。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
