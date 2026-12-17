@@ -716,7 +716,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     [card addSubview:stack];
 
     UILabel *title = [[UILabel alloc] init];
-    title.text = @"🛡️ VeilShot v3.0.3 · 零注入防反推";
+    title.text = @"🛡️ VeilShot v3.0.4 · 零注入防反推";
     title.textAlignment = NSTextAlignmentCenter;
     title.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
     title.textColor = [UIColor whiteColor];
