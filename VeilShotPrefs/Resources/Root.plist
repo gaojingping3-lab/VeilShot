@@ -10,7 +10,7 @@
 			<key>label</key>
 			<string>总开关与悬浮入口（零注入系统级）</string>
 			<key>footerText</key>
-			<string>v3.0.3 仅运行于系统桌面（SpringBoard），零第三方 App 注入且零 Hook，内置防循环注销熔断保护，屏蔽越狱的 App 均可直接使用。关闭悬浮球后屏幕完全无可见蓝条，可在屏幕右侧边缘中段轻点或向左轻划呼出面板。</string>
+			<string>v3.0.4 仅运行于系统桌面（SpringBoard），零第三方 App 注入且零 Hook，内置防循环注销熔断保护，屏蔽越狱的 App 均可直接使用。关闭悬浮球后屏幕完全无可见蓝条，可在屏幕右侧边缘中段轻点或向左轻划呼出面板。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -207,7 +207,7 @@
 			<key>label</key>
 			<string>其他</string>
 			<key>footerText</key>
-			<string>VeilShot v3.0.3 (RootHide · 零注入防循环注销安全版) · 设置修改实时生效，无需注销。</string>
+			<string>VeilShot v3.0.4 (RootHide · 零注入防循环注销安全版) · 设置修改实时生效，无需注销。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
