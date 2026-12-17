@@ -269,6 +269,8 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 @property (nonatomic, assign) BOOL maskEmailIP;
 @property (nonatomic, assign) BOOL maskAddress;
 @property (nonatomic, assign) BOOL maskAvatars;
+@property (nonatomic, assign) BOOL maskChatNicknames;
+@property (nonatomic, assign) BOOL maskChatTitle;
 @property (nonatomic, copy) NSString *customKeywords;
 @property (nonatomic, strong) VSOverlayWindow *window;
 @property (nonatomic, strong) VSOverlayViewController *rootVC;
@@ -316,6 +318,8 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
         _maskEmailIP = YES;
         _maskAddress = YES;
         _maskAvatars = YES;
+        _maskChatNicknames = YES;
+        _maskChatTitle = YES;
         _customKeywords = @"";
         _prefsNotifyToken = -1;
         _lockNotifyToken = -1;
@@ -411,6 +415,8 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     self.maskEmailIP      = [self boolFromDict:d key:@"maskEmailIP"      fallback:YES];
     self.maskAddress      = [self boolFromDict:d key:@"maskAddress"      fallback:YES];
     self.maskAvatars      = [self boolFromDict:d key:@"maskAvatars"      fallback:YES];
+    self.maskChatNicknames = [self boolFromDict:d key:@"maskChatNicknames" fallback:YES];
+    self.maskChatTitle    = [self boolFromDict:d key:@"maskChatTitle"    fallback:YES];
 
     id kw = d[@"customKeywords"];
     self.customKeywords = [kw isKindOfClass:[NSString class]] ? (NSString *)kw : @"";
@@ -710,7 +716,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     [card addSubview:stack];
 
     UILabel *title = [[UILabel alloc] init];
-    title.text = @"🛡️ VeilShot v3.0.1 · 零注入防反推";
+    title.text = @"🛡️ VeilShot v3.0.3 · 零注入防反推";
     title.textAlignment = NSTextAlignmentCenter;
     title.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
     title.textColor = [UIColor whiteColor];
@@ -810,7 +816,13 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     if (labelText.length > 0 && rect.size.width >= 32.0 && rect.size.height >= 16.0) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectInset(box.bounds, 4.0, 1.0)];
         lbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        lbl.text = (rect.size.width < 64.0 && [labelText isEqualToString:@"头像已遮挡"]) ? @"头像" : labelText;
+        NSString *displayLabel = labelText;
+        if (rect.size.width < 64.0) {
+            if ([labelText isEqualToString:@"头像已遮挡"]) displayLabel = @"头像";
+            else if ([labelText isEqualToString:@"昵称已遮挡"]) displayLabel = @"昵称";
+            else if ([labelText isEqualToString:@"标题已遮挡"]) displayLabel = @"标题";
+        }
+        lbl.text = displayLabel;
         lbl.textAlignment = NSTextAlignmentCenter;
         lbl.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
         CGFloat fontSize = MIN(13.0, MAX(9.0, rect.size.height * 0.52));
@@ -945,8 +957,12 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
     BOOL wantFaces = self.maskAvatars;
     BOOL wantPhone = self.maskPhone;
     BOOL wantAddress = self.maskAddress;
+    BOOL wantChatNicknames = self.maskChatNicknames;
+    BOOL wantChatTitle = self.maskChatTitle;
+    BOOL needTextOCR = (rules.count > 0 || wantChatNicknames || wantChatTitle);
+    BOOL needAvatarDetect = (wantFaces || wantChatNicknames || wantChatTitle);
 
-    if (rules.count == 0 && !wantFaces) {
+    if (!needTextOCR && !wantFaces) {
         self.isBusyScanning = NO;
         [self showToast:@"请先在「设置 → VeilShot」开启至少一项脱敏规则" duration:2.4];
         return;
@@ -1229,7 +1245,13 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
                 [[UIColor colorWithRed:0.11 green:0.13 blue:0.17 alpha:1.0] setFill];
                 [path fill];
 
-                if (drawLabels && item.label.length > 0 && r.size.width >= 36.0 && r.size.height >= 16.0) {
+                if (drawLabels && item.label.length > 0 && r.size.width >= 32.0 && r.size.height >= 16.0) {
+                    NSString *drawText = item.label;
+                    if (r.size.width < 64.0) {
+                        if ([drawText isEqualToString:@"头像已遮挡"]) drawText = @"头像";
+                        else if ([drawText isEqualToString:@"昵称已遮挡"]) drawText = @"昵称";
+                        else if ([drawText isEqualToString:@"标题已遮挡"]) drawText = @"标题";
+                    }
                     CGFloat fontSize = MIN(13.0, MAX(9.0, r.size.height * 0.52));
                     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
                     ps.alignment = NSTextAlignmentCenter;
@@ -1239,12 +1261,12 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
                         NSForegroundColorAttributeName: [UIColor colorWithWhite:0.86 alpha:1.0],
                         NSParagraphStyleAttributeName: ps
                     };
-                    CGSize textSz = [item.label sizeWithAttributes:attrs];
-                    CGRect textRect = CGRectMake(r.origin.x + 4.0,
+                    CGSize textSz = [drawText sizeWithAttributes:attrs];
+                    CGRect textRect = CGRectMake(r.origin.x + 3.0,
                                                  r.origin.y + (r.size.height - textSz.height) * 0.5,
-                                                 r.size.width - 8.0,
+                                                 r.size.width - 6.0,
                                                  textSz.height);
-                    [item.label drawInRect:textRect withAttributes:attrs];
+                    [drawText drawInRect:textRect withAttributes:attrs];
                 }
             }
         }];
