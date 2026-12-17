@@ -985,6 +985,15 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
+            NSArray<NSDictionary *> *chatAvatars = @[];
+            if (needAvatarDetect) {
+                @try {
+                    chatAvatars = VSDetectChatAvatarsInImage(cgImg, screenSize) ?: @[];
+                    if (wantFaces && chatAvatars.count > 0) {
+                        [found addObjectsFromArray:chatAvatars];
+                    }
+                } @catch (NSException *e) {}
+            }
             BOOL visionReady = VSEnsureVisionFrameworkLoaded();
 
             if (visionReady) {
@@ -995,7 +1004,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
 
                     NSMutableArray *requests = [NSMutableArray array];
                     id textReq = nil;
-                    if (rules.count > 0 && textReqCls) {
+                    if (needTextOCR && textReqCls) {
                         textReq = [[textReqCls alloc] init];
                         ((void (*)(id, SEL, NSInteger))objc_msgSend)(textReq, NSSelectorFromString(@"setRecognitionLevel:"), 0);
                         ((void (*)(id, SEL, id))objc_msgSend)(textReq, NSSelectorFromString(@"setRecognitionLanguages:"), @[@"zh-Hans", @"zh-Hant", @"en-US"]);
@@ -1028,7 +1037,7 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
                         SEL bboxSel = NSSelectorFromString(@"boundingBox");
 
                         NSArray *textResults = textReq ? ((id (*)(id, SEL))objc_msgSend)(textReq, resultsSel) : nil;
-                        NSArray<NSDictionary *> *textMasks = VSAnalyzeOCRTextResults(textResults, rules, screenSize, wantPhone, wantAddress);
+                        NSArray<NSDictionary *> *textMasks = VSAnalyzeOCRTextResults(textResults, rules, screenSize, wantPhone, wantAddress, chatAvatars, wantChatNicknames, wantChatTitle);
                         [found addObjectsFromArray:textMasks];
 
                         NSArray *faceResults = faceReq ? ((id (*)(id, SEL))objc_msgSend)(faceReq, resultsSel) : nil;
@@ -1050,7 +1059,6 @@ static UIImage *VSCaptureCurrentScreenImage(void) {
                 } @catch (NSException *e) {}
             }
 
-            if (wantFaces) { @try { NSArray<NSDictionary *> *chatAvatars = VSDetectChatAvatarsInImage(cgImg, screenSize); [found addObjectsFromArray:chatAvatars]; } @catch (NSException *e) {} }
             CGImageRelease(cgImg);
 
             dispatch_async(dispatch_get_main_queue(), ^{
